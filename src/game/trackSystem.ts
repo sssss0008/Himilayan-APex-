@@ -686,13 +686,13 @@ export function buildTrack(
     roadUv[(vi + 1) * 2] = 1;
     roadUv[(vi + 1) * 2 + 1] = vCoord;
 
-    const outDist = 20;
-    const skirtDepth = 30;
+    const outDist = 14;
+    const skirtDepth = 22;
     const sBase = i * 4;
     shoulderVerts.push(
-      lx, ly - 0.06, lz,
+      lx, ly - 0.04, lz,
       lx - smp.right.x * outDist, ly - skirtDepth, lz - smp.right.z * outDist,
-      rx, ry - 0.06, rz,
+      rx, ry - 0.04, rz,
       rx + smp.right.x * outDist, ry - skirtDepth, rz + smp.right.z * outDist
     );
 
@@ -715,11 +715,14 @@ export function buildTrack(
     roughnessMap: roadTex.roughnessMap,
     normalMap: roadTex.normalMap,
     normalScale: new THREE.Vector2(wetness > 0.25 ? 0.55 : 0.95, wetness > 0.25 ? 0.55 : 0.95),
-    roughness: wetness > 0.2 ? 0.26 : 0.86,
-    metalness: wetness > 0.2 ? 0.34 : 0.05,
-    clearcoat: wetness > 0.2 ? 0.72 : 0.08,
-    clearcoatRoughness: wetness > 0.2 ? 0.16 : 0.65,
-    envMapIntensity: wetness > 0.2 ? 1.55 : 1.0,
+    roughness: wetness > 0.2 ? 0.24 : 0.84,
+    metalness: wetness > 0.2 ? 0.36 : 0.06,
+    clearcoat: wetness > 0.2 ? 0.78 : 0.1,
+    clearcoatRoughness: wetness > 0.2 ? 0.14 : 0.62,
+    envMapIntensity: wetness > 0.2 ? 1.6 : 1.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -729,16 +732,52 @@ export function buildTrack(
   const terrainTex = createTerrainTexture(biome, maxAnisotropy);
   disposables.push(terrainTex);
 
+  // Build natural rock/earth bump texture (never reuse road asphalt lines on mountain slopes!)
+  const tBumpCanvas = document.createElement('canvas');
+  tBumpCanvas.width = 256;
+  tBumpCanvas.height = 256;
+  const tbCtx = tBumpCanvas.getContext('2d');
+  if (tbCtx) {
+    tbCtx.fillStyle = '#808080';
+    tbCtx.fillRect(0, 0, 256, 256);
+    for (let i = 0; i < 4200; i++) {
+      const v = 90 + Math.floor(Math.random() * 80);
+      tbCtx.fillStyle = `rgb(${v},${v},${v})`;
+      const sz = 1 + Math.random() * 3.5;
+      tbCtx.fillRect(Math.random() * 256, Math.random() * 256, sz, sz);
+    }
+    for (let i = 0; i < 180; i++) {
+      const v = 60 + Math.floor(Math.random() * 140);
+      tbCtx.fillStyle = `rgba(${v},${v},${v},0.22)`;
+      tbCtx.beginPath();
+      tbCtx.arc(Math.random() * 256, Math.random() * 256, 4 + Math.random() * 14, 0, Math.PI * 2);
+      tbCtx.fill();
+    }
+  }
+  const terrainBumpTex = new THREE.CanvasTexture(tBumpCanvas);
+  terrainBumpTex.wrapS = THREE.RepeatWrapping;
+  terrainBumpTex.wrapT = THREE.RepeatWrapping;
+  terrainBumpTex.repeat.set(22, 22);
+  disposables.push(terrainBumpTex);
+
+  // Add UV coordinates to the roadside embankment skirts so textured earth/stone blends cleanly
+  const shoulderUvs: number[] = [];
+  for (let i = 0; i < ringCount; i++) {
+    const v = i / 8;
+    shoulderUvs.push(0, v, 1, v, 0, v, 1, v);
+  }
   const skirtGeo = new THREE.BufferGeometry();
   skirtGeo.setAttribute('position', new THREE.Float32BufferAttribute(shoulderVerts, 3));
+  skirtGeo.setAttribute('uv', new THREE.Float32BufferAttribute(shoulderUvs, 2));
   skirtGeo.setIndex(shoulderIdx);
   skirtGeo.computeVertexNormals();
   const skirtMat = new THREE.MeshStandardMaterial({
-    color: biome === 'himalaya' ? 0x62666b : biome === 'terai' ? 0x5c6244 : 0x4b5741,
-    bumpMap: roadTex.bumpMap,
-    bumpScale: 0.14,
-    roughness: 0.96,
-    metalness: 0.01,
+    map: terrainTex,
+    color: biome === 'himalaya' ? 0x8b8e94 : biome === 'terai' ? 0x898c6f : 0x7b856a,
+    bumpMap: terrainBumpTex,
+    bumpScale: 0.25,
+    roughness: 0.94,
+    metalness: 0.02,
     side: THREE.DoubleSide,
   });
   const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
@@ -832,31 +871,53 @@ export function buildTrack(
   const groundGeo = new THREE.PlaneGeometry(2800, 2800, 128, 128);
   groundGeo.rotateX(-Math.PI / 2);
   const gp = groundGeo.attributes.position as THREE.BufferAttribute;
+  const gColors = new Float32Array(gp.count * 3);
+  const cTmp = new THREE.Color();
   for (let i = 0; i < gp.count; i++) {
     const x = gp.getX(i);
     const z = gp.getZ(i);
-    gp.setY(i, groundHeightAt(x, z));
+    const h = groundHeightAt(x, z);
+    gp.setY(i, h);
+    // Subtle 3D elevation tinting multiplied cleanly over real satellite imagery
+    if (biome === 'himalaya') {
+      const snowBlend = THREE.MathUtils.clamp((h - 48) / 85, 0, 1);
+      cTmp.setHex(0xb8bec6).lerp(new THREE.Color(0xf4f8ff), snowBlend);
+    } else if (biome === 'terai') {
+      cTmp.setHex(0xd4dcc8).lerp(new THREE.Color(0xeef4e4), THREE.MathUtils.clamp(h / 26, 0, 1));
+    } else {
+      const ridgeBlend = THREE.MathUtils.clamp((h - 24) / 72, 0, 1);
+      cTmp.setHex(0xcbd4c0).lerp(new THREE.Color(0xdce2ea), ridgeBlend);
+    }
+    gColors[i * 3] = cTmp.r;
+    gColors[i * 3 + 1] = cTmp.g;
+    gColors[i * 3 + 2] = cTmp.b;
   }
+  groundGeo.setAttribute('color', new THREE.BufferAttribute(gColors, 3));
   groundGeo.computeVertexNormals();
   const groundMat = new THREE.MeshStandardMaterial({
     map: terrainTex,
-    bumpMap: roadTex.bumpMap,
-    bumpScale: 0.4,
+    bumpMap: terrainBumpTex,
+    bumpScale: 0.55,
+    vertexColors: true,
     roughness: 0.9,
     metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.receiveShadow = true;
   group.add(groundMesh);
   disposables.push(groundGeo, groundMat);
 
-  // Async stitch 5x5 real high-res ArcGIS satellite tiles centered on the Nepal stage's actual GPS coordinates
+  // Async stitch 5x5 real high-res ArcGIS satellite tiles (with subtle real highway lines overlay!)
+  // centered on the Nepal stage's actual GPS coordinates
   const originCity = CITY_BY_ID[stage.originId];
   const destCity = CITY_BY_ID[stage.destinationId];
   if (originCity && destCity) {
     const centerLat = (originCity.lat + destCity.lat) / 2;
     const centerLng = (originCity.lng + destCity.lng) / 2;
-    const zoom = biome === 'terai' || regionProfile.zone === 'valley-heritage' ? 14 : 13;
+    const zoom = biome === 'himalaya' ? 14 : 15;
     const n = 2 ** zoom;
     const cxTile = Math.floor(((centerLng + 180) / 360) * n);
     const latRad = (centerLat * Math.PI) / 180;
@@ -908,16 +969,36 @@ export function buildTrack(
         for (let dx = -2; dx <= 2; dx++) {
           const tx = cxTile + dx;
           const ty = cyTile + dy;
+          const destX = (dx + 2) * 256;
+          const destY = (dy + 2) * 256;
           const img = new Image();
           img.crossOrigin = 'anonymous';
           img.onload = () => {
             if (disposedFlag) return;
-            sCtx.drawImage(img, (dx + 2) * 256, (dy + 2) * 256, 256, 256);
+            sCtx.save();
+            // Subtle sunlit color grading so satellite Nepal terrain pops against the sky
+            sCtx.filter = 'contrast(1.12) saturate(1.16) brightness(1.06)';
+            sCtx.drawImage(img, destX, destY, 256, 256);
+            sCtx.restore();
             loadedCount++;
             satTex.needsUpdate = true;
             if (loadedCount === 1) {
               groundMat.map = satTex;
               groundMat.needsUpdate = true;
+            }
+            // Gently drape real OSM/ArcGIS road vectors for the center 3x3 tiles
+            if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
+              const roadImg = new Image();
+              roadImg.crossOrigin = 'anonymous';
+              roadImg.onload = () => {
+                if (disposedFlag) return;
+                sCtx.save();
+                sCtx.globalAlpha = 0.42;
+                sCtx.drawImage(roadImg, destX, destY, 256, 256);
+                sCtx.restore();
+                satTex.needsUpdate = true;
+              };
+              roadImg.src = `/api/sat-road/${zoom}/${tx}/${ty}`;
             }
           };
           img.src = `/api/sat-tile/${zoom}/${tx}/${ty}`;

@@ -190,27 +190,34 @@ app.post('/api/route-elevation', async (req, res) => {
   }
 });
 
-// Cached server-side satellite imagery proxy for photorealistic 3D Nepal terrain draping
+// Cached server-side satellite imagery proxy for photorealistic 3D Nepal terrain draping & live minimap
 const satTileCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
-const MAX_SAT_CACHE = 120;
+const MAX_SAT_CACHE = 360;
 
-app.get('/api/sat-tile/:z/:x/:y', async (req, res) => {
-  const z = Number(req.params.z);
-  const x = Number(req.params.x);
-  const y = Number(req.params.y);
+async function proxyArcGisTile(
+  res: express.Response,
+  cachePrefix: string,
+  urlBuilder: (z: number, x: number, y: number) => string,
+  zRaw: string,
+  xRaw: string,
+  yRaw: string
+) {
+  const z = Number(zRaw);
+  const x = Number(xRaw);
+  const y = Number(yRaw);
   if (
     !Number.isInteger(z) ||
     !Number.isInteger(x) ||
     !Number.isInteger(y) ||
     z < 5 ||
-    z > 15 ||
+    z > 16 ||
     x < 0 ||
     y < 0
   ) {
     res.status(400).send('Invalid tile coordinates');
     return;
   }
-  const key = `${z}/${x}/${y}`;
+  const key = `${cachePrefix}:${z}/${x}/${y}`;
   const hit = satTileCache.get(key);
   if (hit && Date.now() - hit.ts < 6 * 60 * 60 * 1000) {
     res.setHeader('Content-Type', hit.contentType);
@@ -220,7 +227,7 @@ app.get('/api/sat-tile/:z/:x/:y', async (req, res) => {
   }
 
   try {
-    const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+    const url = urlBuilder(z, x, y);
     const response = await fetch(url, {
       headers: { 'User-Agent': 'HimalayaApex-NepalRally/1.0' },
     });
@@ -240,9 +247,45 @@ app.get('/api/sat-tile/:z/:x/:y', async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=86400');
     res.send(buf);
   } catch (err) {
-    console.error('Satellite tile proxy error:', err);
-    res.status(502).send('Satellite tile unavailable');
+    console.error(`Tile proxy error (${cachePrefix}):`, err);
+    res.status(502).send('Tile unavailable');
   }
+}
+
+app.get('/api/sat-tile/:z/:x/:y', (req, res) => {
+  void proxyArcGisTile(
+    res,
+    'img',
+    (z, x, y) =>
+      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+    req.params.z,
+    req.params.x,
+    req.params.y
+  );
+});
+
+app.get('/api/sat-road/:z/:x/:y', (req, res) => {
+  void proxyArcGisTile(
+    res,
+    'road',
+    (z, x, y) =>
+      `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}`,
+    req.params.z,
+    req.params.x,
+    req.params.y
+  );
+});
+
+app.get('/api/sat-label/:z/:x/:y', (req, res) => {
+  void proxyArcGisTile(
+    res,
+    'lbl',
+    (z, x, y) =>
+      `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
+    req.params.z,
+    req.params.x,
+    req.params.y
+  );
 });
 
 // Optional live city intel powered by Gemini API with Google Maps Grounding

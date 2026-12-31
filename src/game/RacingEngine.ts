@@ -161,6 +161,7 @@ export interface HudSnapshot {
   musicTrack: MusicTrack;
   onFoot: boolean;
   nearParkedVehicle: boolean;
+  minimapPois: Array<{ x: number; y: number; kind: 'airport' | 'shop' | 'fuel' }>;
 }
 
 interface RivalState {
@@ -3685,6 +3686,19 @@ export class RacingEngine {
       minimapDots.push({ x: pp.x, y: pp.y, isPlayer: true, color: this.livery.primaryColor });
     }
 
+    const minimapPois: Array<{ x: number; y: number; kind: 'airport' | 'shop' | 'fuel' }> = [];
+    {
+      const ap = this.track.projectToMinimap(
+        this.track.airport.center.x,
+        this.track.airport.center.z
+      );
+      minimapPois.push({ x: ap.x, y: ap.y, kind: 'airport' });
+      for (const s of this.track.shops) {
+        const sp = this.track.projectToMinimap(s.position.x, s.position.z);
+        minimapPois.push({ x: sp.x, y: sp.y, kind: s.kind });
+      }
+    }
+
     const finishResults =
       this.phase === 'finished' || this.phase === 'replay'
         ? [
@@ -3828,6 +3842,7 @@ export class RacingEngine {
           musicTrack: this.audio.getMusicTrack(),
           onFoot: this.onFoot,
           nearParkedVehicle,
+          minimapPois,
         };
       })(),
     });

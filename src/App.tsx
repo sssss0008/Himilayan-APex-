@@ -65,6 +65,7 @@ import {
 } from './data/nepalCities';
 import { BikeGarageModal } from './components/BikeGarageModal';
 import { CloudLeaderboardModal } from './components/CloudLeaderboardModal';
+import { LiveMiniMap } from './components/LiveMiniMap';
 import { NepalMapModal } from './components/NepalMapModal';
 import { NepalTourModal } from './components/NepalTourModal';
 import { VehiclePreviewArt } from './components/VehiclePreviewArt';
@@ -340,6 +341,7 @@ export default function App() {
     musicTrack: 'off',
     onFoot: false,
     nearParkedVehicle: false,
+    minimapPois: [],
   });
 
   // Award +150 CR into player garage whenever a new open-world landmark beacon is discovered
@@ -1966,42 +1968,21 @@ export default function App() {
           {/* Bottom Perimeter Row: Sleek Minimap + MotoGP Arc Tachometer & Boost Dock */}
           <div className="flex items-end justify-between gap-3">
             {!hudHidden ? (
-              <div className="hidden rounded-sm border border-white/12 bg-[#090d14]/78 p-1.5 shadow-xl sm:block">
-                <svg viewBox="0 0 128 128" className="h-28 w-28">
-                  <path
-                    d={hud.minimapPath}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.22)"
-                    strokeWidth="6.5"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d={hud.minimapPath}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.8)"
-                    strokeWidth="1.4"
-                    strokeDasharray="4 4"
-                  />
-                  {hud.minimapDots.map((dot, idx) => (
-                    <circle
-                      key={idx}
-                      cx={dot.x}
-                      cy={dot.y}
-                      r={dot.isPlayer ? 5.2 : 3.6}
-                      fill={dot.color}
-                      stroke={dot.isPlayer ? '#f0b43b' : '#090d14'}
-                      strokeWidth={dot.isPlayer ? 2 : 1}
-                    />
-                  ))}
-                </svg>
-                <div className="mt-1 flex items-center justify-between gap-1 border-t border-white/10 pt-1 text-[9px] font-bold text-[#9cd4ff]">
-                  <span className="flex items-center gap-0.5 font-mono-num">
-                    <Navigation className="h-2.5 w-2.5 text-[#4ade80]" />
-                    {hud.gpsLat.toFixed(3)}°N {hud.gpsLng.toFixed(3)}°E
-                  </span>
-                  <span className="font-mono-num text-[#f0b43b]">{hud.headingDeg}°</span>
-                </div>
-              </div>
+              <LiveMiniMap
+                gpsLat={hud.gpsLat}
+                gpsLng={hud.gpsLng}
+                headingDeg={hud.headingDeg}
+                minimapPath={hud.minimapPath}
+                minimapDots={hud.minimapDots}
+                minimapPois={hud.minimapPois}
+                onFoot={hud.onFoot}
+                isAircraft={
+                  hud.vehicleClass === 'plane' ||
+                  hud.vehicleClass === 'heli' ||
+                  hud.vehicleClass === 'jet'
+                }
+                onExpandMap={handleOpenMap}
+              />
             ) : (
               <div />
             )}
