@@ -16,6 +16,8 @@ export class RallyAudio {
   private nitroGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
+  private voiceEnabled = true;
+  private lastVoiceTs = 0;
   private initialized = false;
   private lastGear = 1;
 
@@ -161,9 +163,70 @@ export class RallyAudio {
 
   public setMuted(muted: boolean) {
     this.muted = muted;
+    if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.48, this.ctx.currentTime, 0.04);
     }
+  }
+
+  public setVoiceEnabled(enabled: boolean) {
+    this.voiceEnabled = enabled;
+    if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  public isVoiceEnabled() {
+    return this.voiceEnabled;
+  }
+
+  /** Spoken race commentary & Nepali co-driver callouts via Web Speech API (zero external MP3/404s) */
+  public speak(text: string, minGapMs = 3400, rate = 1.04) {
+    if (this.muted || !this.voiceEnabled || typeof window === 'undefined') return;
+    if (!('speechSynthesis' in window)) return;
+    const now = performance.now();
+    if (now - this.lastVoiceTs < minGapMs) return;
+    this.lastVoiceTs = now;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = rate;
+      utter.pitch = 1.0;
+      utter.volume = 0.85;
+      const voices = window.speechSynthesis.getVoices();
+      const preferred =
+        voices.find((v) => /en-IN|en-GB|hi-IN|ne-NP/i.test(v.lang)) ??
+        voices.find((v) => /^en/i.test(v.lang));
+      if (preferred) utter.voice = preferred;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // Ignore speech synthesis errors on restricted browsers
+    }
+  }
+
+  /** Subtle crowd cheer & mountain whistle sting when passing spectators or landmarks */
+  public playCrowdCheer() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted || !this.noiseBuffer) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(920, t);
+    bp.frequency.linearRampToValueAtTime(1450, t + 0.45);
+    bp.frequency.linearRampToValueAtTime(840, t + 1.05);
+    bp.Q.value = 1.2;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.11, t + 0.22);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(t);
+    src.stop(t + 1.2);
   }
 
   public isMuted() {
@@ -508,6 +571,50 @@ export class RallyAudio {
       gain.connect(this.masterGain);
       osc.start(start);
       osc.stop(start + 0.7);
+    });
+  }
+
+  public playCoinPickup(combo = 1) {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const base = Math.min(1800, 880 + Math.min(combo, 12) * 58);
+    const osc = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc2.type = 'triangle';
+    osc.frequency.setValueAtTime(base, t);
+    osc.frequency.setValueAtTime(base * 1.498, t + 0.048);
+    osc2.frequency.setValueAtTime(base * 2, t);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.14, t + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    osc.connect(gain);
+    osc2.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(t);
+    osc2.start(t);
+    osc.stop(t + 0.22);
+    osc2.stop(t + 0.22);
+  }
+
+  public playMissionComplete() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 880, 1174.66];
+    notes.forEach((f, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const st = t + i * 0.075;
+      osc.frequency.setValueAtTime(f, st);
+      gain.gain.setValueAtTime(0.18, st);
+      gain.gain.exponentialRampToValueAtTime(0.001, st + 0.45);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(st);
+      osc.stop(st + 0.48);
     });
   }
 

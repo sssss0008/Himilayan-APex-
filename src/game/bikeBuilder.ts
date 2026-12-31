@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BikeLivery, BikeSpec } from '../data/nepalCities';
+import { RIDER_PRESET_BY_ID, type BikeLivery, type BikeSpec } from '../data/nepalCities';
 import { createLiveryTexture } from './textures';
 
 export interface BikeRig {
@@ -22,6 +22,8 @@ export interface BikeRig {
   helmetMat: THREE.MeshPhysicalMaterial;
   jacketMat: THREE.MeshStandardMaterial;
   shadowMesh: THREE.Mesh;
+  propellers?: THREE.Object3D[];
+  navLightMats?: THREE.MeshStandardMaterial[];
   updateDash: (speedKmh: number, gear: number, nitroPct: number) => void;
   applyLivery: (livery: BikeLivery) => void;
 }
@@ -32,6 +34,131 @@ const VISOR_COLORS: Record<BikeLivery['visorTint'], number> = {
   gold: 0xc29330,
   glacier: 0x4f8cb0,
 };
+
+function createNepaliFaceTexture(
+  skinHex: string,
+  browHex: string,
+  hasStubble: boolean
+): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = skinHex;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle facial contour shading (cheekbones, forehead, jaw)
+  const jawShade = ctx.createRadialGradient(128, 138, 22, 128, 138, 118);
+  jawShade.addColorStop(0, 'rgba(255,220,190,0.16)');
+  jawShade.addColorStop(0.7, 'rgba(0,0,0,0)');
+  jawShade.addColorStop(1, 'rgba(40,20,10,0.34)');
+  ctx.fillStyle = jawShade;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Warm cheek blush
+  for (const cx of [86, 170]) {
+    const cg = ctx.createRadialGradient(cx, 138, 4, cx, 138, 28);
+    cg.addColorStop(0, 'rgba(195,92,68,0.28)');
+    cg.addColorStop(1, 'rgba(195,92,68,0)');
+    ctx.fillStyle = cg;
+    ctx.fillRect(cx - 32, 110, 64, 58);
+  }
+
+  // Expressive eyebrows
+  ctx.strokeStyle = browHex;
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(80, 102);
+  ctx.quadraticCurveTo(99, 94, 114, 100);
+  ctx.moveTo(142, 100);
+  ctx.quadraticCurveTo(157, 94, 176, 102);
+  ctx.stroke();
+
+  // Eyes (sclera, dark iris, pupil, specular catchlight)
+  for (const ex of [97, 159]) {
+    ctx.fillStyle = '#f2ede6';
+    ctx.beginPath();
+    ctx.ellipse(ex, 118, 12, 7.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2d1c12';
+    ctx.beginPath();
+    ctx.arc(ex, 118, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#110b08';
+    ctx.beginPath();
+    ctx.arc(ex, 118, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ex - 1.8, 116, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Nose bridge highlight & nostrils
+  ctx.fillStyle = 'rgba(255,235,215,0.22)';
+  ctx.fillRect(124, 108, 8, 32);
+  ctx.fillStyle = 'rgba(55,28,16,0.45)';
+  ctx.beginPath();
+  ctx.ellipse(121, 146, 4.5, 3, 0, 0, Math.PI * 2);
+  ctx.ellipse(135, 146, 4.5, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Optional stubble along jawline & upper lip
+  if (hasStubble) {
+    ctx.fillStyle = 'rgba(30,22,18,0.24)';
+    ctx.beginPath();
+    ctx.ellipse(128, 186, 44, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(110, 156, 36, 7);
+  }
+
+  // Determined lips
+  ctx.strokeStyle = '#783d32';
+  ctx.lineWidth = 4.5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(110, 170);
+  ctx.quadraticCurveTo(128, 174, 146, 170);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createDhakaScarfTexture(baseHex: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 256, 64);
+  // Subtle Nepali Dhaka geometric diamond weave band
+  for (let x = 0; x < 256; x += 24) {
+    ctx.fillStyle = 'rgba(245, 224, 165, 0.45)';
+    ctx.beginPath();
+    ctx.moveTo(x + 12, 8);
+    ctx.lineTo(x + 22, 32);
+    ctx.lineTo(x + 12, 56);
+    ctx.lineTo(x + 2, 32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(20, 20, 24, 0.35)';
+    ctx.beginPath();
+    ctx.moveTo(x + 12, 18);
+    ctx.lineTo(x + 17, 32);
+    ctx.lineTo(x + 12, 46);
+    ctx.lineTo(x + 7, 32);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.repeat.x = 3;
+  return tex;
+}
 
 function createNumberPlateTexture(num: string, bg: string, fg: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -283,8 +410,19 @@ export function buildMotorcycle(
     emissiveIntensity: isGhost ? 0.45 : 0,
     ...ghostOpts,
   });
+  const initialPreset = RIDER_PRESET_BY_ID[initialLivery.riderPreset ?? 'pokhara-boy'];
+  let currentFaceTex = createNepaliFaceTexture(
+    initialPreset.skinColor,
+    initialPreset.browColor,
+    initialPreset.hasStubble
+  );
+  let currentScarfTex = createDhakaScarfTexture(
+    initialLivery.scarfColor ?? initialPreset.scarfColor
+  );
   const helmetMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(isGhost ? '#e5be6b' : initialLivery.primaryColor),
+    color: new THREE.Color(
+      isGhost ? '#e5be6b' : initialLivery.helmetColor ?? initialLivery.primaryColor
+    ),
     roughness: initialLivery.finish === 'gloss' ? 0.18 : 0.36,
     metalness: 0.28,
     clearcoat: 0.92,
@@ -309,9 +447,28 @@ export function buildMotorcycle(
     metalness: 0.15,
     ...ghostOpts,
   });
+  const gloveMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(isGhost ? '#d49428' : initialLivery.gloveColor ?? initialPreset.gloveColor),
+    roughness: 0.58,
+    metalness: 0.16,
+    ...ghostOpts,
+  });
+  const scarfMat = new THREE.MeshStandardMaterial({
+    map: isGhost ? null : currentScarfTex,
+    color: isGhost ? 0xe5be6b : 0xffffff,
+    roughness: 0.92,
+    ...ghostOpts,
+  });
   const skinMat = new THREE.MeshStandardMaterial({
-    color: 0x8f6b53,
-    roughness: 0.85,
+    color: new THREE.Color(initialPreset.skinColor),
+    roughness: 0.78,
+    metalness: 0.02,
+    ...ghostOpts,
+  });
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: isGhost ? null : currentFaceTex,
+    color: isGhost ? 0xe5be6b : 0xffffff,
+    roughness: 0.76,
     metalness: 0.02,
     ...ghostOpts,
   });
@@ -341,7 +498,7 @@ export function buildMotorcycle(
     metalness: 0.88,
     clearcoat: 1,
     transparent: isGhost || initialLivery.visorTint === 'clear',
-    opacity: isGhost ? 0.32 : initialLivery.visorTint === 'clear' ? 0.48 : 1,
+    opacity: isGhost ? 0.32 : initialLivery.visorTint === 'clear' ? 0.42 : 1,
   });
   const jacketMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(
@@ -949,10 +1106,13 @@ export function buildMotorcycle(
     riderTorso.add(elbowCap);
 
     // Carbon-knuckle riding glove wrapped directly on handlebar grip
-    const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.055, 6, 10), bootMat);
+    const glove = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.055, 6, 10), gloveMat);
     glove.rotation.z = Math.PI / 2;
     glove.position.set(side * 0.33, 0.055, -0.64);
     riderTorso.add(glove);
+    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.02, 0.032), carbonMat);
+    knuckle.position.set(side * 0.33, 0.085, -0.64);
+    riderTorso.add(knuckle);
 
     // Continuous sculpted leg from hip -> tank-hugging knee -> boot ankle
     const legCurve = new THREE.CatmullRomCurve3([
@@ -988,22 +1148,51 @@ export function buildMotorcycle(
   spine.scale.set(1.2, 1.0, 0.45);
   riderTorso.add(spine);
 
-  // Neck collar
+  // Neck collar + authentic Nepali Dhaka / Khata neck scarf
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.085, 0.1, 12), skinMat);
   neck.position.set(0, 0.56, -0.34);
   neck.rotation.x = 0.25;
   riderTorso.add(neck);
 
-  // Realistic Contoured Full-Face ADV/Sport Helmet (shell, chin bar, rear aero spoiler, visor, optional peak)
+  const scarfCollar = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.038, 10, 20), scarfMat);
+  scarfCollar.rotation.x = Math.PI / 2 + 0.22;
+  scarfCollar.position.set(0, 0.54, -0.32);
+  riderTorso.add(scarfCollar);
+
+  // Flowing scarf tail fluttering behind shoulder
+  const scarfTail = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.24, 0.02), scarfMat);
+  scarfTail.position.set(0.08, 0.49, -0.18);
+  scarfTail.rotation.set(0.85, 0.1, -0.18);
+  riderTorso.add(scarfTail);
+
+  // Realistic Contoured Nepali Rider Head & Switchable Helmet (Full / ADV / Open)
   const helmetGroup = new THREE.Group();
   helmetGroup.position.set(0, 0.69, -0.39);
   helmetGroup.rotation.x = 0.14;
   riderTorso.add(helmetGroup);
 
-  const shell = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 18), helmetMat);
-  shell.scale.set(0.92, 1.0, 1.18);
-  shell.castShadow = !isGhost;
-  helmetGroup.add(shell);
+  // Inner sculpted human head with painted Nepali face texture facing forward (-Z)
+  const faceHead = new THREE.Mesh(new THREE.SphereGeometry(0.132, 22, 18), faceMat);
+  faceHead.scale.set(0.88, 1.0, 0.96);
+  faceHead.rotation.y = Math.PI / 2; // Align texture front center toward -Z
+  faceHead.position.set(0, -0.012, -0.02);
+  helmetGroup.add(faceHead);
+
+  // Outer helmet shell
+  const shellFull = new THREE.Mesh(new THREE.SphereGeometry(0.16, 24, 18), helmetMat);
+  shellFull.scale.set(0.92, 1.0, 1.18);
+  shellFull.castShadow = !isGhost;
+  helmetGroup.add(shellFull);
+
+  // Open-face 3/4 shell (exposes rider's Nepali face clearly)
+  const shellOpen = new THREE.Mesh(
+    new THREE.SphereGeometry(0.158, 22, 16, -Math.PI * 0.18, Math.PI * 1.36, 0, Math.PI * 0.72),
+    helmetMat
+  );
+  shellOpen.rotation.y = Math.PI;
+  shellOpen.scale.set(0.94, 1.02, 1.12);
+  shellOpen.castShadow = !isGhost;
+  helmetGroup.add(shellOpen);
 
   const chinBar = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.13, 6, 10), helmetMat);
   chinBar.rotation.z = Math.PI / 2;
@@ -1023,16 +1212,30 @@ export function buildMotorcycle(
   visor.position.set(0, 0.012, -0.022);
   helmetGroup.add(visor);
 
-  // Adventure motocross brow peak for ADV/Scrambler/Enduro bikes
-  if (spec.style === 'adv' || spec.style === 'enduro' || spec.style === 'scrambler') {
-    const peak = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.16), primaryMat);
-    peak.position.set(0, 0.125, -0.13);
-    peak.rotation.x = -0.18;
-    helmetGroup.add(peak);
-  }
+  // Adventure motocross brow peak (ADV style)
+  const peak = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.16), primaryMat);
+  peak.position.set(0, 0.125, -0.13);
+  peak.rotation.x = -0.18;
+  helmetGroup.add(peak);
+
+  const applyHelmetStyle = (style?: BikeLivery['helmetStyle']) => {
+    const eff =
+      style ?? (spec.style === 'adv' || spec.style === 'enduro' || spec.style === 'scrambler' ? 'adv' : 'full');
+    const isOpen = eff === 'open';
+    shellFull.visible = !isOpen;
+    chinBar.visible = !isOpen;
+    shellOpen.visible = isOpen;
+    peak.visible = eff === 'adv';
+    visor.visible = !isOpen || true;
+    visor.scale.y = isOpen ? 0.58 : 1.0;
+    visor.position.y = isOpen ? 0.055 : 0.012;
+  };
+  applyHelmetStyle(initialLivery.helmetStyle);
 
   const applyLivery = (livery: BikeLivery) => {
     if (isGhost) return;
+    const preset = RIDER_PRESET_BY_ID[livery.riderPreset ?? 'pokhara-boy'];
+
     const nextTex = createLiveryTexture(livery);
     primaryMat.map = nextTex;
     primaryMat.roughness = livery.finish === 'gloss' ? 0.16 : 0.44;
@@ -1049,19 +1252,32 @@ export function buildMotorcycle(
     currentPlateTex.dispose();
     currentPlateTex = nextPlate;
 
+    const nextFace = createNepaliFaceTexture(preset.skinColor, preset.browColor, preset.hasStubble);
+    faceMat.map = nextFace;
+    faceMat.needsUpdate = true;
+    currentFaceTex.dispose();
+    currentFaceTex = nextFace;
+    skinMat.color.set(preset.skinColor);
+
+    const nextScarf = createDhakaScarfTexture(livery.scarfColor ?? preset.scarfColor);
+    scarfMat.map = nextScarf;
+    scarfMat.needsUpdate = true;
+    currentScarfTex.dispose();
+    currentScarfTex = nextScarf;
+
     accentMat.color.set(livery.accentColor);
     frameMat.color.set(livery.frameColor);
     rimMat.color.set(livery.rimColor);
-    helmetMat.color.set(livery.primaryColor);
+    helmetMat.color.set(livery.helmetColor ?? livery.primaryColor);
     helmetMat.roughness = livery.finish === 'gloss' ? 0.18 : 0.36;
-    if (livery.riderSuitColor) {
-      jacketMat.color.set(livery.riderSuitColor);
-    }
+    jacketMat.color.set(livery.riderSuitColor ?? preset.suitColor);
+    gloveMat.color.set(livery.gloveColor ?? preset.gloveColor);
     visorMat.color.setHex(VISOR_COLORS[livery.visorTint]);
     visorMat.transparent = livery.visorTint === 'clear';
-    visorMat.opacity = livery.visorTint === 'clear' ? 0.48 : 1;
+    visorMat.opacity = livery.visorTint === 'clear' ? 0.42 : 1;
     visorMat.needsUpdate = true;
 
+    applyHelmetStyle(livery.helmetStyle);
     pannierGroup.visible = Boolean(livery.panniers);
     setExhaustVis(livery.exhaustStyle);
   };

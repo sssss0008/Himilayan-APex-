@@ -5,6 +5,63 @@ export interface RoadTextureSet {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+}
+
+/** Generate a tangent-space normal map from a grayscale heightfield canvas via Sobel filter. */
+function buildNormalMapFromHeight(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext('2d')!;
+  const srcData = srcCtx.getImageData(0, 0, w, h).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const outCtx = outCanvas.getContext('2d')!;
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sample = (x: number, y: number): number => {
+    const cx = (x + w) % w;
+    const cy = (y + h) % h;
+    return srcData[(cy * w + cx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dz = 1.0;
+      const invLen = 1 / Math.hypot(dx, dy, dz);
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((-dy * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+
+  const normTex = new THREE.CanvasTexture(outCanvas);
+  normTex.wrapS = THREE.ClampToEdgeWrapping;
+  normTex.wrapT = THREE.RepeatWrapping;
+  normTex.anisotropy = maxAnisotropy;
+  return normTex;
 }
 
 export function createRoadTextures(
@@ -12,7 +69,7 @@ export function createRoadTextures(
   wetness: number,
   biome: TerrainBiome
 ): RoadTextureSet {
-  const width = 512;
+  const width = 1024;
   const height = 1024;
 
   const colorCanvas = document.createElement('canvas');
@@ -20,85 +77,133 @@ export function createRoadTextures(
   colorCanvas.height = height;
   const ctx = colorCanvas.getContext('2d')!;
 
-  const baseTone = Math.round(56 - wetness * 18);
-  ctx.fillStyle = `rgb(${baseTone}, ${baseTone + 1}, ${baseTone + 4})`;
+  const baseTone = Math.round(48 - wetness * 18);
+  ctx.fillStyle = `rgb(${baseTone}, ${baseTone + 2}, ${baseTone + 5})`;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle multi-scale asphalt mineral aggregate grain
-  for (let i = 0; i < 16000; i++) {
+  // Subtle longitudinal tarmac paver bands for realistic highway depth
+  for (let band = 0; band < 4; band++) {
+    const shade = band % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.04)';
+    ctx.fillStyle = shade;
+    ctx.fillRect(band * (width / 4), 0, width / 4, height);
+  }
+
+  // High-density multi-scale mineral aggregate speckles (crisp close to camera!)
+  for (let i = 0; i < 42000; i++) {
     const x = Math.random() * width;
     const y = Math.random() * height;
-    const delta = (Math.random() - 0.5) * 32;
-    const v = Math.max(18, Math.min(130, baseTone + delta));
-    const s = Math.random() > 0.85 ? 3 : 1.5;
-    ctx.fillStyle = `rgba(${v}, ${v + 1}, ${v + 3}, 0.62)`;
+    const delta = (Math.random() - 0.48) * 38;
+    const v = Math.max(14, Math.min(138, baseTone + delta));
+    const s = Math.random() > 0.88 ? 3.2 : Math.random() > 0.5 ? 2 : 1.2;
+    ctx.fillStyle = `rgba(${v}, ${v + 1}, ${v + 3}, 0.58)`;
     ctx.fillRect(x, y, s, s);
   }
 
-  // Dusty gravel blend along both road edges (authentic Himalayan highway wear)
+  // Longitudinal rubberized racing lines with soft edges
+  for (const cx of [315, 709]) {
+    const g = ctx.createLinearGradient(cx - 110, 0, cx + 110, 0);
+    g.addColorStop(0, 'rgba(12,14,18,0)');
+    g.addColorStop(0.5, `rgba(10,12,16,${0.34 + wetness * 0.22})`);
+    g.addColorStop(1, 'rgba(12,14,18,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cx - 110, 0, 220, height);
+  }
+
+  // Authentic Himalayan shoulder gravel / dust fade
   const dustColor =
     biome === 'himalaya'
-      ? 'rgba(130, 128, 120, '
+      ? 'rgba(126, 128, 124, '
       : biome === 'terai'
-      ? 'rgba(138, 114, 78, '
-      : 'rgba(116, 102, 82, ';
-  const leftGrad = ctx.createLinearGradient(0, 0, 74, 0);
-  leftGrad.addColorStop(0, `${dustColor}0.85)`);
-  leftGrad.addColorStop(0.55, `${dustColor}0.32)`);
+      ? 'rgba(134, 108, 72, '
+      : 'rgba(108, 96, 78, ';
+  const leftGrad = ctx.createLinearGradient(0, 0, 124, 0);
+  leftGrad.addColorStop(0, `${dustColor}0.82)`);
+  leftGrad.addColorStop(0.45, `${dustColor}0.28)`);
   leftGrad.addColorStop(1, `${dustColor}0)`);
   ctx.fillStyle = leftGrad;
-  ctx.fillRect(0, 0, 74, height);
+  ctx.fillRect(0, 0, 124, height);
 
-  const rightGrad = ctx.createLinearGradient(width - 74, 0, width, 0);
+  const rightGrad = ctx.createLinearGradient(width - 124, 0, width, 0);
   rightGrad.addColorStop(0, `${dustColor}0)`);
-  rightGrad.addColorStop(0.45, `${dustColor}0.32)`);
-  rightGrad.addColorStop(1, `${dustColor}0.85)`);
+  rightGrad.addColorStop(0.55, `${dustColor}0.28)`);
+  rightGrad.addColorStop(1, `${dustColor}0.82)`);
   ctx.fillStyle = rightGrad;
-  ctx.fillRect(width - 74, 0, 74, height);
-
-  // Dark rubber tire-track wear grooves
-  ctx.fillStyle = `rgba(18, 20, 24, ${0.24 + wetness * 0.2})`;
-  ctx.fillRect(112, 0, 82, height);
-  ctx.fillRect(318, 0, 82, height);
+  ctx.fillRect(width - 124, 0, 124, height);
 
   // Subtle asphalt crack repair tar seams
-  ctx.strokeStyle = 'rgba(20, 22, 26, 0.55)';
-  ctx.lineWidth = 2;
-  for (let c = 0; c < 6; c++) {
+  ctx.strokeStyle = 'rgba(14, 16, 20, 0.7)';
+  ctx.lineWidth = 3;
+  for (let c = 0; c < 8; c++) {
     ctx.beginPath();
-    let cx = 60 + Math.random() * (width - 120);
+    let cx = 120 + Math.random() * (width - 240);
     let cy = Math.random() * height;
     ctx.moveTo(cx, cy);
-    for (let s = 0; s < 5; s++) {
-      cx += (Math.random() - 0.5) * 44;
-      cy += 18 + Math.random() * 28;
+    for (let s = 0; s < 6; s++) {
+      cx += (Math.random() - 0.5) * 60;
+      cy += 22 + Math.random() * 34;
       ctx.lineTo(cx, cy);
     }
     ctx.stroke();
   }
 
-  // Slightly weathered white shoulder lines
-  ctx.fillStyle = 'rgba(226, 228, 232, 0.78)';
-  ctx.fillRect(32, 0, 9, height);
-  ctx.fillRect(width - 41, 0, 9, height);
-
-  // Subtle asphalt wear speckles over lines
-  for (let i = 0; i < 420; i++) {
-    ctx.fillStyle = `rgba(${baseTone}, ${baseTone + 1}, ${baseTone + 3}, 0.55)`;
-    ctx.fillRect(Math.random() > 0.5 ? 30 + Math.random() * 13 : width - 43 + Math.random() * 13, Math.random() * height, 3, 5);
+  // Faint wet puddle dark patches
+  if (wetness > 0.12) {
+    for (let i = 0; i < 10; i++) {
+      const px = 110 + Math.random() * (width - 220);
+      const py = Math.random() * height;
+      const rx = 38 + Math.random() * 76;
+      const ry = 55 + Math.random() * 110;
+      const pg = ctx.createRadialGradient(px, py, 8, px, py, Math.max(rx, ry));
+      pg.addColorStop(0, 'rgba(8, 12, 18, 0.42)');
+      pg.addColorStop(1, 'rgba(8, 12, 18, 0)');
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Center dashed amber highway line
-  ctx.fillStyle = 'rgba(218, 165, 42, 0.85)';
-  for (let y = 0; y < height; y += 168) {
-    ctx.fillRect(width / 2 - 5, y + 26, 10, 94);
+  // Crisp double-coated white motorsport shoulder lines
+  ctx.fillStyle = 'rgba(236, 239, 244, 0.88)';
+  ctx.fillRect(58, 0, 18, height);
+  ctx.fillRect(width - 76, 0, 18, height);
+
+  // Subtle asphalt wear speckles across white lines
+  for (let i = 0; i < 720; i++) {
+    ctx.fillStyle = `rgba(${baseTone}, ${baseTone + 2}, ${baseTone + 5}, 0.52)`;
+    ctx.fillRect(
+      Math.random() > 0.5 ? 54 + Math.random() * 24 : width - 78 + Math.random() * 24,
+      Math.random() * height,
+      4,
+      7
+    );
   }
 
-  // Thin weathered edge curb blocks (dark granite & pale chalk, not bright toy red)
-  for (let y = 0; y < height; y += 85) {
-    ctx.fillStyle = Math.floor(y / 85) % 2 === 0 ? '#8c3329' : '#c8c4b8';
-    ctx.fillRect(0, y, 14, 85);
-    ctx.fillRect(width - 14, y, 14, 85);
+  // Center dashed amber highway line with crisp shadow halo
+  for (let y = 0; y < height; y += 170) {
+    ctx.fillStyle = 'rgba(20, 20, 22, 0.45)';
+    ctx.fillRect(width / 2 - 11, y + 24, 22, 96);
+    ctx.fillStyle = 'rgba(235, 178, 42, 0.94)';
+    ctx.fillRect(width / 2 - 8, y + 26, 16, 92);
+  }
+
+  // High-contrast MotoGP/mountain alternating red-white rumble curb blocks along outer edges
+  const curbH = 64;
+  for (let y = 0; y < height; y += curbH) {
+    const isRed = Math.floor(y / curbH) % 2 === 0;
+    ctx.fillStyle = isRed ? '#b6241f' : '#e6e3dc';
+    ctx.fillRect(0, y, 42, curbH);
+    ctx.fillRect(width - 42, y, 42, curbH);
+    // Beveled inner shadow seam
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(38, y, 4, curbH);
+    ctx.fillRect(width - 42, y, 4, curbH);
+    // Scuff tire marks on curbs
+    if (Math.random() > 0.45) {
+      ctx.fillStyle = 'rgba(18, 20, 24, 0.25)';
+      ctx.fillRect(20, y + 8, 18, curbH - 16);
+      ctx.fillRect(width - 38, y + 8, 18, curbH - 16);
+    }
   }
 
   const map = new THREE.CanvasTexture(colorCanvas);
@@ -107,35 +212,36 @@ export function createRoadTextures(
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = maxAnisotropy;
 
-  // Roughness map (lower roughness in tire grooves & wet rain puddles)
+  // High-contrast Roughness map (glossy wet tire tracks & puddles vs matte aggregate)
   const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = 256;
+  roughCanvas.width = 512;
   roughCanvas.height = 512;
   const rCtx = roughCanvas.getContext('2d')!;
-  const baseRough = Math.round(220 - wetness * 145);
+  const baseRough = Math.round(216 - wetness * 150);
   rCtx.fillStyle = `rgb(${baseRough},${baseRough},${baseRough})`;
-  rCtx.fillRect(0, 0, 256, 512);
+  rCtx.fillRect(0, 0, 512, 512);
 
-  // Polished tire tracks
-  rCtx.fillStyle = `rgb(${Math.max(45, baseRough - 55)},${Math.max(45, baseRough - 55)},${Math.max(45, baseRough - 55)})`;
-  rCtx.fillRect(54, 0, 42, 512);
-  rCtx.fillRect(160, 0, 42, 512);
+  // Polished rubberized racing lines reflect sky & brake lights
+  const trackR = Math.max(30, baseRough - 68);
+  rCtx.fillStyle = `rgb(${trackR},${trackR},${trackR})`;
+  rCtx.fillRect(102, 0, 108, 512);
+  rCtx.fillRect(302, 0, 108, 512);
 
-  for (let i = 0; i < 4200; i++) {
-    const d = baseRough + (Math.random() - 0.5) * 40;
+  for (let i = 0; i < 8000; i++) {
+    const d = Math.max(12, Math.min(248, baseRough + (Math.random() - 0.5) * 48));
     rCtx.fillStyle = `rgb(${d},${d},${d})`;
-    rCtx.fillRect(Math.random() * 256, Math.random() * 512, 2.5, 2.5);
+    rCtx.fillRect(Math.random() * 512, Math.random() * 512, 2.5, 2.5);
   }
 
-  if (wetness > 0.15) {
-    rCtx.fillStyle = 'rgb(22,22,22)';
-    for (let i = 0; i < 12; i++) {
+  if (wetness > 0.12) {
+    rCtx.fillStyle = 'rgb(14,14,14)';
+    for (let i = 0; i < 16; i++) {
       rCtx.beginPath();
       rCtx.ellipse(
-        35 + Math.random() * 186,
+        60 + Math.random() * 392,
         Math.random() * 512,
-        16 + Math.random() * 32,
-        24 + Math.random() * 56,
+        24 + Math.random() * 52,
+        36 + Math.random() * 82,
         0,
         0,
         Math.PI * 2
@@ -149,23 +255,37 @@ export function createRoadTextures(
   roughnessMap.wrapT = THREE.RepeatWrapping;
   roughnessMap.anisotropy = maxAnisotropy;
 
-  // Bump map
+  // Height / Bump canvas with rumble-strip sawtooth ribs & mineral grit
   const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = 256;
+  bumpCanvas.width = 512;
   bumpCanvas.height = 512;
   const bCtx = bumpCanvas.getContext('2d')!;
   bCtx.fillStyle = '#808080';
-  bCtx.fillRect(0, 0, 256, 512);
-  for (let i = 0; i < 6000; i++) {
-    const v = 76 + Math.floor(Math.random() * 110);
+  bCtx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 16000; i++) {
+    const v = 54 + Math.floor(Math.random() * 148);
     bCtx.fillStyle = `rgb(${v},${v},${v})`;
-    bCtx.fillRect(Math.random() * 256, Math.random() * 512, 2, 2);
+    bCtx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
   }
+  // Rumble-curb raised stripes
+  for (let y = 0; y < 512; y += 32) {
+    bCtx.fillStyle = '#d4d4d4';
+    bCtx.fillRect(0, y, 21, 16);
+    bCtx.fillRect(491, y, 21, 16);
+    bCtx.fillStyle = '#585858';
+    bCtx.fillRect(0, y + 16, 21, 16);
+    bCtx.fillRect(491, y + 16, 21, 16);
+  }
+
   const bumpMap = new THREE.CanvasTexture(bumpCanvas);
   bumpMap.wrapS = THREE.ClampToEdgeWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAnisotropy;
 
-  return { map, roughnessMap, bumpMap };
+  const normalMap = buildNormalMapFromHeight(bumpCanvas, wetness > 0.3 ? 1.45 : 2.35, maxAnisotropy);
+
+  return { map, roughnessMap, bumpMap, normalMap };
 }
 
 export function createTerrainTexture(
@@ -179,32 +299,30 @@ export function createTerrainTexture(
 
   const palette =
     biome === 'himalaya'
-      ? ['#5c6166', '#6e7070', '#85837c', '#4b5057', '#9aa0a6']
+      ? ['#575d63', '#6b7075', '#828588', '#474e55', '#a9b2bc']
       : biome === 'terai'
-      ? ['#5b6640', '#6d7042', '#7e6c49', '#4a5535', '#877d56']
-      : ['#43573d', '#516341', '#676948', '#384934', '#70654e'];
+      ? ['#4f5f39', '#616e3c', '#7c6b48', '#3e4f2d', '#8c7f52']
+      : ['#3c5137', '#4a5d3d', '#666746', '#31442e', '#766950'];
 
   ctx.fillStyle = palette[0];
   ctx.fillRect(0, 0, 512, 512);
 
-  // Organic layered patches simulating terraced slopes / scree fields
-  for (let i = 0; i < 5500; i++) {
+  for (let i = 0; i < 8200; i++) {
     ctx.fillStyle = palette[i % palette.length];
-    ctx.globalAlpha = 0.16 + Math.random() * 0.28;
+    ctx.globalAlpha = 0.14 + Math.random() * 0.28;
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    ctx.fillRect(x, y, 6 + Math.random() * 24, 3 + Math.random() * 10);
+    ctx.fillRect(x, y, 5 + Math.random() * 26, 2 + Math.random() * 9);
   }
 
-  // Subtle horizontal contour striping for hillside agricultural terraces
   if (biome === 'hills') {
-    ctx.strokeStyle = 'rgba(42, 52, 34, 0.28)';
-    ctx.lineWidth = 2;
-    for (let y = 16; y < 512; y += 36) {
+    ctx.strokeStyle = 'rgba(34, 46, 28, 0.34)';
+    ctx.lineWidth = 2.2;
+    for (let y = 14; y < 512; y += 30) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      for (let x = 0; x <= 512; x += 64) {
-        ctx.lineTo(x, y + Math.sin(x * 0.02 + y) * 6);
+      for (let x = 0; x <= 512; x += 48) {
+        ctx.lineTo(x, y + Math.sin(x * 0.025 + y) * 6);
       }
       ctx.stroke();
     }
@@ -214,7 +332,7 @@ export function createTerrainTexture(
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(40, 40);
+  texture.repeat.set(44, 44);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = maxAnisotropy;
   return texture;
@@ -222,19 +340,19 @@ export function createTerrainTexture(
 
 export function createWaterTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = 512;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#1e3a4a';
-  ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 420; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(120,170,190,0.14)' : 'rgba(18,40,54,0.22)';
-    ctx.fillRect(Math.random() * 256, Math.random() * 256, 18 + Math.random() * 34, 2);
+  ctx.fillStyle = '#143140';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 1200; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(130,188,215,0.16)' : 'rgba(12,32,46,0.28)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 22 + Math.random() * 48, 2.2);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(16, 16);
+  tex.repeat.set(18, 18);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -246,18 +364,17 @@ export function createPrayerFlagTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
 
   ctx.clearRect(0, 0, 512, 128);
-  ctx.fillStyle = '#33302c';
+  ctx.fillStyle = '#2d2a26';
   ctx.fillRect(0, 6, 512, 5);
 
-  // Sun-faded natural lungta colors (realistic woven cotton look)
-  const colors = ['#355c8c', '#e6e1d5', '#a63429', '#387049', '#c99b2a'];
+  const colors = ['#2f5a91', '#ebe5d8', '#b02e23', '#317347', '#d4a024'];
   const count = 11;
   const w = 512 / count;
   for (let i = 0; i < count; i++) {
     const x = i * w + 4;
     ctx.fillStyle = colors[i % colors.length];
     ctx.fillRect(x, 12, w - 7, 74 + (i % 3) * 7);
-    ctx.fillStyle = i % 5 === 1 ? 'rgba(40,36,30,0.24)' : 'rgba(245,240,225,0.2)';
+    ctx.fillStyle = i % 5 === 1 ? 'rgba(40,36,30,0.24)' : 'rgba(245,240,225,0.22)';
     for (let r = 0; r < 5; r++) {
       ctx.fillRect(x + 6, 22 + r * 12, w - 19, 2.5);
     }
@@ -274,23 +391,33 @@ export function createFinishBannerTexture(label: string): THREE.CanvasTexture {
   canvas.height = 192;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#14171d';
+  ctx.fillStyle = '#0e1117';
   ctx.fillRect(0, 0, 1024, 192);
 
-  const sq = 28;
+  // Diagonal motorsport carbon stripes
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 8;
+  for (let x = -120; x < 1140; x += 48) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 80, 192);
+    ctx.stroke();
+  }
+
+  const sq = 26;
   for (let x = 0; x < 1024; x += sq) {
-    ctx.fillStyle = (x / sq) % 2 === 0 ? '#dcdcdc' : '#181c22';
+    ctx.fillStyle = (x / sq) % 2 === 0 ? '#f0efe9' : '#15181e';
     ctx.fillRect(x, 0, sq, sq);
-    ctx.fillStyle = (x / sq) % 2 === 0 ? '#181c22' : '#dcdcdc';
+    ctx.fillStyle = (x / sq) % 2 === 0 ? '#15181e' : '#f0efe9';
     ctx.fillRect(x, 192 - sq, sq, sq);
   }
 
-  ctx.fillStyle = '#b93126';
-  ctx.fillRect(0, 28, 1024, 8);
-  ctx.fillRect(0, 156, 1024, 8);
+  ctx.fillStyle = '#d92b24';
+  ctx.fillRect(0, 26, 1024, 8);
+  ctx.fillRect(0, 158, 1024, 8);
 
-  ctx.fillStyle = '#f0efe9';
-  ctx.font = 'bold 54px sans-serif';
+  ctx.fillStyle = '#f8f9fa';
+  ctx.font = 'italic 900 58px "Barlow Condensed", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label.toUpperCase(), 512, 98);
@@ -300,14 +427,36 @@ export function createFinishBannerTexture(label: string): THREE.CanvasTexture {
   return texture;
 }
 
+export function createBrakeBoardTexture(distanceM: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#f4f4f1';
+  ctx.fillRect(0, 0, 128, 192);
+  ctx.strokeStyle = '#c82620';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, 118, 182);
+  ctx.fillStyle = '#14171d';
+  ctx.font = 'italic 900 62px "Barlow Condensed", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(distanceM), 64, 96);
+  ctx.fillStyle = '#c82620';
+  ctx.fillRect(16, 152, 96, 16);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 58);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
-  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.36)');
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.85)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.42)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
@@ -321,17 +470,24 @@ export function createBoostPadTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, 256, 512);
 
-  // Clean weathered painted road chevron markers
-  ctx.lineWidth = 20;
+  // Subtle side rails
+  ctx.fillStyle = 'rgba(245, 178, 36, 0.45)';
+  ctx.fillRect(12, 16, 8, 480);
+  ctx.fillRect(236, 16, 8, 480);
+
+  // Bold Asphalt/MotoGP glowing chevron markers
+  ctx.lineWidth = 24;
   ctx.lineCap = 'square';
   ctx.lineJoin = 'miter';
   for (let i = 0; i < 3; i++) {
-    const y = 115 + i * 140;
-    ctx.strokeStyle = i === 0 ? 'rgba(212, 148, 40, 0.92)' : 'rgba(232, 224, 200, 0.78)';
+    const y = 112 + i * 140;
+    ctx.strokeStyle = i === 0 ? 'rgba(255, 198, 52, 0.96)' : 'rgba(255, 240, 190, 0.88)';
+    ctx.shadowColor = 'rgba(255, 168, 24, 0.85)';
+    ctx.shadowBlur = 16;
     ctx.beginPath();
-    ctx.moveTo(46, y + 58);
-    ctx.lineTo(128, y - 22);
-    ctx.lineTo(210, y + 58);
+    ctx.moveTo(44, y + 60);
+    ctx.lineTo(128, y - 28);
+    ctx.lineTo(212, y + 60);
     ctx.stroke();
   }
 
@@ -351,13 +507,11 @@ export function createLiveryTexture(livery: BikeLivery): THREE.CanvasTexture {
 
   ctx.fillStyle = livery.accentColor;
   if (livery.decalStyle === 'heritage') {
-    // Classic twin Himalayan motorsport rally bands
     ctx.fillRect(0, 190, 512, 42);
     ctx.fillRect(0, 252, 512, 16);
-    ctx.fillStyle = 'rgba(245,245,240,0.85)';
+    ctx.fillStyle = 'rgba(245,245,240,0.9)';
     ctx.fillRect(0, 236, 512, 8);
   } else if (livery.decalStyle === 'dakar') {
-    // Diagonal Dakar rally block slash
     ctx.beginPath();
     ctx.moveTo(110, 0);
     ctx.lineTo(310, 0);
@@ -366,7 +520,6 @@ export function createLiveryTexture(livery: BikeLivery): THREE.CanvasTexture {
     ctx.closePath();
     ctx.fill();
   } else if (livery.decalStyle === 'chevron') {
-    // Sharp racing V chevrons
     for (let y = 80; y < 440; y += 105) {
       ctx.beginPath();
       ctx.moveTo(0, y + 70);
@@ -379,14 +532,12 @@ export function createLiveryTexture(livery: BikeLivery): THREE.CanvasTexture {
       ctx.fill();
     }
   } else {
-    // Clean factory minimal pinstripe
     ctx.fillRect(0, 244, 512, 10);
   }
 
-  // Subtle brushed surface noise
-  for (let i = 0; i < 1200; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.03)';
-    ctx.fillRect(Math.random() * 512, Math.random() * 512, 22, 1);
+  for (let i = 0; i < 1600; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.035)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 24, 1);
   }
 
   const tex = new THREE.CanvasTexture(canvas);

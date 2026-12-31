@@ -2,12 +2,32 @@ import * as THREE from 'three';
 import { CITY_BY_ID, type RaceStage, type RouteMetrics, type TerrainBiome } from '../data/nepalCities';
 import {
   createBoostPadTexture,
+  createBrakeBoardTexture,
   createFinishBannerTexture,
   createPrayerFlagTexture,
   createRoadTextures,
   createTerrainTexture,
   createWaterTexture,
 } from './textures';
+import {
+  createHeritageLandmark,
+  createNepalAnimal,
+  createRegionalPalm,
+  createRhododendronTree,
+  resolveNepalRegion,
+  type AnimatedAnimal,
+  type NepalRegionProfile,
+} from './nepalHeritage';
+import { createNepalVillager, type AnimatedVillager } from './nepalPeople';
+
+export interface OpenWorldLandmark {
+  id: string;
+  name: string;
+  position: THREE.Vector3;
+  radius: number;
+  discovered: boolean;
+  beaconMesh: THREE.Mesh;
+}
 
 export interface TrackSample {
   position: THREE.Vector3;
@@ -27,6 +47,15 @@ export interface TrackObstacle {
   mesh: THREE.Object3D;
 }
 
+export interface TrackCoin {
+  id: number;
+  s: number;
+  lane: number;
+  yOffset: number;
+  mesh: THREE.Mesh;
+  collected: boolean;
+}
+
 export interface BuiltTrack {
   group: THREE.Group;
   curve: THREE.CatmullRomCurve3;
@@ -42,6 +71,12 @@ export interface BuiltTrack {
     outRight: THREE.Vector3
   ) => number;
   obstacles: TrackObstacle[];
+  coins: TrackCoin[];
+  regionProfile: NepalRegionProfile;
+  wildlife: AnimatedAnimal[];
+  people: AnimatedVillager[];
+  landmarks: OpenWorldLandmark[];
+  groundHeightAt: (x: number, z: number) => number;
   minimapPath: string;
   projectToMinimap: (worldX: number, worldZ: number) => { x: number; y: number };
   dispose: () => void;
@@ -300,57 +335,62 @@ function createSuspensionBridge(): THREE.Group {
   return g;
 }
 
-/** Realistic displaced Himalayan rocky mountain massif ring with height+slope vertex colors (no smooth toy cones!). */
+/** High-resolution ridged Himalayan rocky mountain massif ring with alpine shadow/snow contrast. */
 function createHimalayanMassifRing(
   biome: TerrainBiome,
   rand: () => number
 ): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } {
-  const segsR = 96;
-  const segsH = 14;
-  const innerR = 460;
-  const outerR = 1120;
+  const segsR = 136;
+  const segsH = 22;
+  const innerR = 450;
+  const outerR = 1140;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const baseRock = new THREE.Color(biome === 'himalaya' ? 0x4b525c : biome === 'terai' ? 0x626a5a : 0x49544b);
-  const midCliff = new THREE.Color(biome === 'himalaya' ? 0x6f757d : 0x696d68);
-  const snowCol = new THREE.Color(0xdce3ec);
-  const mossCol = new THREE.Color(biome === 'terai' ? 0x4d5f3e : 0x3a4d3a);
+  const baseRock = new THREE.Color(biome === 'himalaya' ? 0x3b4450 : biome === 'terai' ? 0x4f5a4a : 0x3c483f);
+  const midCliff = new THREE.Color(biome === 'himalaya' ? 0x626b78 : 0x5c635f);
+  const ridgeShadow = new THREE.Color(biome === 'himalaya' ? 0x2a3444 : 0x2e3b34);
+  const snowCol = new THREE.Color(0xeef4fa);
+  const mossCol = new THREE.Color(biome === 'terai' ? 0x445834 : 0x2e4231);
   const cTmp = new THREE.Color();
 
   const phaseA = rand() * Math.PI * 2;
   const phaseB = rand() * Math.PI * 2;
+  const phaseC = rand() * Math.PI * 2;
 
   for (let ir = 0; ir <= segsH; ir++) {
-    const t = ir / segsH; // 0 inner valley edge -> 1 outer high crest
+    const t = ir / segsH;
     const radius = THREE.MathUtils.lerp(innerR, outerR, t);
     for (let ia = 0; ia <= segsR; ia++) {
       const a = (ia / segsR) * Math.PI * 2;
-      const ridge1 = Math.sin(a * 6 + phaseA) * 0.5 + 0.5;
-      const ridge2 = Math.cos(a * 13 + phaseB) * 0.5 + 0.5;
-      const crag = Math.sin(a * 27 + t * 8) * 0.25 + Math.cos(a * 19 - t * 5) * 0.2;
-      const maxH = biome === 'himalaya' ? 320 : biome === 'hills' ? 210 : 88;
-      const profile = Math.sin(t * Math.PI * 0.88);
+      // Ridged multifractal profile produces sharp dramatic Himalayan peaks instead of smooth mounds
+      const r1 = 1 - Math.abs(Math.sin(a * 5.5 + phaseA + t * 0.9));
+      const r2 = 1 - Math.abs(Math.cos(a * 11 + phaseB - t * 1.4));
+      const r3 = 1 - Math.abs(Math.sin(a * 23 + phaseC + t * 3.1));
+      const ridged = Math.pow(r1, 1.55) * 0.58 + Math.pow(r2, 1.7) * 0.34 + r3 * 0.14;
+      const crag = Math.sin(a * 37 + t * 12) * 0.08 + Math.cos(a * 29 - t * 9) * 0.06;
+      const maxH = biome === 'himalaya' ? 390 : biome === 'hills' ? 250 : 108;
+      const profile = Math.pow(Math.sin(t * Math.PI * 0.9), 0.85);
       const y =
         -22 +
-        profile * maxH * (0.45 + ridge1 * 0.52 + ridge2 * 0.34 + crag * 0.18) *
-          (t > 0.08 ? 1 : t / 0.08);
+        profile * maxH * (0.34 + ridged * 0.92 + crag) *
+          (t > 0.07 ? 1 : t / 0.07);
 
       const x = Math.cos(a) * radius;
       const z = Math.sin(a) * radius;
       positions.push(x, y, z);
 
-      // Realistic altitude-based snowline shading
-      const snowLine = biome === 'himalaya' ? 115 : biome === 'hills' ? 132 : 95;
-      const snowBlend = THREE.MathUtils.clamp((y - snowLine + ridge2 * 22) / 55, 0, 1);
-      if (y < 28) {
-        cTmp.copy(mossCol).lerp(baseRock, Math.max(0, y / 28));
+      const snowLine = biome === 'himalaya' ? 112 : biome === 'hills' ? 128 : 92;
+      const snowBlend = THREE.MathUtils.clamp((y - snowLine + r2 * 30 - r3 * 16) / 48, 0, 1);
+      if (y < 32) {
+        cTmp.copy(mossCol).lerp(baseRock, Math.max(0, y / 32));
       } else {
-        cTmp.copy(baseRock).lerp(midCliff, THREE.MathUtils.clamp((y - 28) / 80, 0, 1));
+        const rockMix = THREE.MathUtils.clamp((y - 32) / 90, 0, 1);
+        cTmp.copy(r3 < 0.38 ? ridgeShadow : baseRock).lerp(midCliff, rockMix * 0.72);
       }
-      if (biome !== 'terai' || y > 68) {
-        cTmp.lerp(snowCol, snowBlend * (biome === 'himalaya' ? 0.94 : 0.82));
+      if (biome !== 'terai' || y > 70) {
+        cTmp.lerp(snowCol, snowBlend * (biome === 'himalaya' ? 0.97 : 0.85));
       }
       colors.push(cTmp.r, cTmp.g, cTmp.b);
     }
@@ -372,9 +412,9 @@ function createHimalayanMassifRing(
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.04,
-    flatShading: false,
+    roughness: 0.88,
+    metalness: 0.06,
+    flatShading: true,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -391,6 +431,8 @@ export function buildTrack(
   const disposables: Array<{ dispose: () => void }> = [];
   const rand = seededRandom(hashString(`${stage.originId}-${stage.destinationId}`));
   const biome: TerrainBiome = stage.biome;
+  const regionProfile = resolveNepalRegion(stage.originId, stage.destinationId, biome);
+  const wildlife: AnimatedAnimal[] = [];
   const roadWidth = 14.0;
   const halfWidth = roadWidth / 2;
   const isSprint = stage.mode === 'sprint';
@@ -579,7 +621,7 @@ export function buildTrack(
 
   // Build weathered asphalt road ribbon + cliff/earth embankment skirts
   const roadTex = createRoadTextures(maxAnisotropy, wetness, biome);
-  disposables.push(roadTex.map, roadTex.roughnessMap, roadTex.bumpMap);
+  disposables.push(roadTex.map, roadTex.roughnessMap, roadTex.bumpMap, roadTex.normalMap);
 
   const ringCount = isClosed ? sampleCount + 1 : sampleCount;
   const roadPos = new Float32Array(ringCount * 2 * 3);
@@ -636,13 +678,16 @@ export function buildTrack(
   roadGeo.setIndex(roadIdx);
   roadGeo.computeVertexNormals();
 
-  const roadMat = new THREE.MeshStandardMaterial({
+  const roadMat = new THREE.MeshPhysicalMaterial({
     map: roadTex.map,
     roughnessMap: roadTex.roughnessMap,
-    bumpMap: roadTex.bumpMap,
-    bumpScale: 0.055,
-    roughness: wetness > 0.2 ? 0.36 : 0.9,
-    metalness: wetness > 0.2 ? 0.24 : 0.03,
+    normalMap: roadTex.normalMap,
+    normalScale: new THREE.Vector2(wetness > 0.25 ? 0.55 : 0.95, wetness > 0.25 ? 0.55 : 0.95),
+    roughness: wetness > 0.2 ? 0.26 : 0.86,
+    metalness: wetness > 0.2 ? 0.34 : 0.05,
+    clearcoat: wetness > 0.2 ? 0.72 : 0.08,
+    clearcoatRoughness: wetness > 0.2 ? 0.16 : 0.65,
+    envMapIntensity: wetness > 0.2 ? 1.55 : 1.0,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -670,27 +715,58 @@ export function buildTrack(
   disposables.push(skirtGeo, skirtMat);
 
   // Broad continuous natural valley floor draped with REAL Nepal satellite imagery mosaic!
-  const groundGeo = new THREE.PlaneGeometry(2600, 2600, 64, 64);
+  // Depress terrain cleanly under the entire highway curve so roads NEVER clip underground!
+  const groundStride = Math.max(1, Math.floor(sampleCount / 85));
+  const roadPts: Array<{ x: number; y: number; z: number }> = [];
+  for (let i = 0; i < sampleCount; i += groundStride) {
+    const p = samples[i].position;
+    roadPts.push({ x: p.x, y: p.y, z: p.z });
+  }
+  const groundHeightAt = (x: number, z: number): number => {
+    let minD2 = Infinity;
+    let nearestY = 0;
+    for (let j = 0; j < roadPts.length; j++) {
+      const rp = roadPts[j];
+      const dx = x - rp.x;
+      const dz = z - rp.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < minD2) {
+        minD2 = d2;
+        nearestY = rp.y;
+      }
+    }
+    const minD = Math.sqrt(minD2);
+    const flatClear = halfWidth + 18;
+    const baseRoadFloor = nearestY - 1.15;
+    if (minD <= flatClear) {
+      return baseRoadFloor;
+    }
+    const t = Math.min(1, (minD - flatClear) / 140);
+    const smooth = t * t * (3 - 2 * t);
+    const farDist = Math.max(0, minD - 180);
+    const mountainRise =
+      Math.pow(farDist / 260, 1.32) *
+      (biome === 'himalaya' ? 62 : biome === 'hills' ? 34 : 11);
+    const ripple =
+      Math.sin(x * 0.011) * Math.cos(z * 0.013) * (biome === 'terai' ? 2.2 : 9.5) +
+      Math.sin(x * 0.026 + z * 0.02) * (biome === 'terai' ? 0.7 : 3.8);
+    return baseRoadFloor + smooth * (mountainRise + ripple - (biome === 'terai' ? 0.8 : 2.5));
+  };
+
+  const groundGeo = new THREE.PlaneGeometry(2800, 2800, 72, 72);
   groundGeo.rotateX(-Math.PI / 2);
   const gp = groundGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < gp.count; i++) {
     const x = gp.getX(i);
     const z = gp.getZ(i);
-    const distFromCenter = Math.hypot(x, z);
-    const rise =
-      distFromCenter > 390
-        ? Math.pow((distFromCenter - 390) / 200, 1.38) *
-          (biome === 'himalaya' ? 58 : biome === 'hills' ? 32 : 12)
-        : -11;
-    const ripple =
-      Math.sin(x * 0.009) * Math.cos(z * 0.011) * (biome === 'terai' ? 2.5 : 10) +
-      Math.sin(x * 0.023 + z * 0.017) * (biome === 'terai' ? 0.8 : 4.2);
-    gp.setY(i, rise + ripple - 12);
+    gp.setY(i, groundHeightAt(x, z));
   }
   groundGeo.computeVertexNormals();
   const groundMat = new THREE.MeshStandardMaterial({
     map: terrainTex,
-    roughness: 0.94,
+    bumpMap: roadTex.bumpMap,
+    bumpScale: 0.4,
+    roughness: 0.9,
     metalness: 0.02,
   });
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
@@ -698,13 +774,13 @@ export function buildTrack(
   group.add(groundMesh);
   disposables.push(groundGeo, groundMat);
 
-  // Async stitch 4x4 real satellite tiles centered on the Nepal stage's actual GPS coordinates
+  // Async stitch 5x5 real high-res ArcGIS satellite tiles centered on the Nepal stage's actual GPS coordinates
   const originCity = CITY_BY_ID[stage.originId];
   const destCity = CITY_BY_ID[stage.destinationId];
   if (originCity && destCity) {
     const centerLat = (originCity.lat + destCity.lat) / 2;
     const centerLng = (originCity.lng + destCity.lng) / 2;
-    const zoom = biome === 'himalaya' ? 11 : 12;
+    const zoom = biome === 'terai' || regionProfile.zone === 'valley-heritage' ? 14 : 13;
     const n = 2 ** zoom;
     const cxTile = Math.floor(((centerLng + 180) / 360) * n);
     const latRad = (centerLat * Math.PI) / 180;
@@ -712,10 +788,32 @@ export function buildTrack(
       ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
     );
     const satCanvas = document.createElement('canvas');
-    satCanvas.width = 1024;
-    satCanvas.height = 1024;
+    satCanvas.width = 1280;
+    satCanvas.height = 1280;
     const sCtx = satCanvas.getContext('2d');
     if (sCtx) {
+      // Paint realistic biome-toned base immediately so tiles blend seamlessly as they load
+      const baseTone =
+        regionProfile.zone === 'mustang-arid'
+          ? '#8b6e52'
+          : biome === 'himalaya'
+          ? '#6a6f75'
+          : biome === 'terai'
+          ? '#4b5f35'
+          : '#3f5238';
+      sCtx.fillStyle = baseTone;
+      sCtx.fillRect(0, 0, 1280, 1280);
+      for (let i = 0; i < 2400; i++) {
+        const px = Math.random() * 1280;
+        const py = Math.random() * 1280;
+        const rad = 8 + Math.random() * 30;
+        const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.065)';
+        sCtx.fillStyle = shade;
+        sCtx.beginPath();
+        sCtx.arc(px, py, rad, 0, Math.PI * 2);
+        sCtx.fill();
+      }
+
       let loadedCount = 0;
       let disposedFlag = false;
       disposables.push({
@@ -730,8 +828,8 @@ export function buildTrack(
       satTex.wrapT = THREE.ClampToEdgeWrapping;
       disposables.push(satTex);
 
-      for (let dy = -2; dy < 2; dy++) {
-        for (let dx = -2; dx < 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
           const tx = cxTile + dx;
           const ty = cyTile + dy;
           const img = new Image();
@@ -780,36 +878,159 @@ export function buildTrack(
   group.add(massif.mesh);
   disposables.push(massif.geo, massif.mat);
 
-  // Highway Guardrail / Nepal DoR Yellow-White km Marker Posts (InstancedMesh)
-  const postStep = 4;
-  const postCount = Math.floor(sampleCount / postStep) * 2;
-  const postGeo = new THREE.BoxGeometry(0.24, 0.95, 0.18);
-  const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.05 });
-  const postInst = new THREE.InstancedMesh(postGeo, postMat, postCount);
+  // Continuous galvanized steel W-beam highway guardrails + corner reflector studs + cat's-eye markers
   const dummy = new THREE.Object3D();
-  const postColor = new THREE.Color();
+  const railMat = new THREE.MeshStandardMaterial({
+    color: 0xaab2bc,
+    roughness: 0.36,
+    metalness: 0.78,
+  });
+  disposables.push(railMat);
+  for (const side of [-1, 1]) {
+    const rVerts: number[] = [];
+    const rIdx: number[] = [];
+    const offset = side * (halfWidth + 0.52);
+    for (let i = 0; i < ringCount; i++) {
+      const smp = samples[i % sampleCount];
+      const bx = smp.position.x + smp.right.x * offset;
+      const by = smp.position.y;
+      const bz = smp.position.z + smp.right.z * offset;
+      rVerts.push(bx, by + 0.42, bz, bx, by + 0.82, bz);
+      if (i < ringCount - 1) {
+        const a = i * 2;
+        const b = a + 2;
+        if (side > 0) {
+          rIdx.push(a, a + 1, b, a + 1, b + 1, b);
+        } else {
+          rIdx.push(a, b, a + 1, a + 1, b, b + 1);
+        }
+      }
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.Float32BufferAttribute(rVerts, 3));
+    rGeo.setIndex(rIdx);
+    rGeo.computeVertexNormals();
+    const rMesh = new THREE.Mesh(rGeo, railMat);
+    rMesh.castShadow = false;
+    rMesh.receiveShadow = true;
+    group.add(rMesh);
+    disposables.push(rGeo);
+  }
+
+  // Guardrail steel posts & glowing amber/red corner reflectors
+  const postStep = 3;
+  const postCount = Math.floor(sampleCount / postStep) * 2;
+  const postGeo = new THREE.BoxGeometry(0.14, 0.92, 0.14);
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x565e68, roughness: 0.52, metalness: 0.68 });
+  const postInst = new THREE.InstancedMesh(postGeo, postMat, postCount);
+
+  const reflGeo = new THREE.BoxGeometry(0.08, 0.16, 0.24);
+  const reflMat = new THREE.MeshStandardMaterial({
+    color: 0xffd066,
+    emissive: 0xff8c1a,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+  });
+  const reflInst = new THREE.InstancedMesh(reflGeo, reflMat, postCount);
+  const reflColor = new THREE.Color();
+
   let pi = 0;
   for (let i = 0; i < sampleCount; i += postStep) {
     const smp = samples[i];
+    const sharp = Math.abs(smp.curvature) > 0.015;
     for (const side of [-1, 1]) {
-      const offset = side * (halfWidth + 0.48);
+      const offset = side * (halfWidth + 0.58);
+      const yaw = Math.atan2(smp.tangent.x, smp.tangent.z);
       dummy.position.set(
         smp.position.x + smp.right.x * offset,
-        smp.position.y + 0.46,
+        smp.position.y + 0.44,
         smp.position.z + smp.right.z * offset
       );
-      dummy.rotation.set(0, Math.atan2(smp.tangent.x, smp.tangent.z), 0);
+      dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       postInst.setMatrixAt(pi, dummy.matrix);
-      postColor.setHex((i / postStep) % 5 === 0 ? 0xc79628 : 0xcfcac0);
-      postInst.setColorAt(pi, postColor);
+
+      const rOff = side * (halfWidth + 0.45);
+      dummy.position.set(
+        smp.position.x + smp.right.x * rOff,
+        smp.position.y + 0.63,
+        smp.position.z + smp.right.z * rOff
+      );
+      dummy.updateMatrix();
+      reflInst.setMatrixAt(pi, dummy.matrix);
+      reflColor.setHex(sharp ? (side > 0 ? 0xff4028 : 0xffbe2e) : 0xe8edf2);
+      reflInst.setColorAt(pi, reflColor);
       pi++;
     }
   }
+  postInst.count = pi;
+  reflInst.count = pi;
   postInst.computeBoundingSphere();
-  group.add(postInst);
-  disposables.push(postGeo, postMat);
+  reflInst.computeBoundingSphere();
+  group.add(postInst, reflInst);
+  disposables.push(postGeo, postMat, reflGeo, reflMat);
+
+  // Center-line reflective cat's-eye road studs (sparkle in headlights and bloom!)
+  const studStep = 4;
+  const studCount = Math.floor(sampleCount / studStep);
+  const studGeo = new THREE.BoxGeometry(0.18, 0.06, 0.24);
+  const studMat = new THREE.MeshStandardMaterial({
+    color: 0xffd76a,
+    emissive: 0xffa624,
+    emissiveIntensity: 1.35,
+    roughness: 0.2,
+    metalness: 0.6,
+  });
+  const studInst = new THREE.InstancedMesh(studGeo, studMat, studCount);
+  let si = 0;
+  for (let i = 0; i < sampleCount; i += studStep) {
+    const smp = samples[i];
+    dummy.position.set(smp.position.x, smp.position.y + 0.035, smp.position.z);
+    dummy.rotation.set(0, Math.atan2(smp.tangent.x, smp.tangent.z), 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    studInst.setMatrixAt(si++, dummy.matrix);
+  }
+  studInst.count = si;
+  studInst.computeBoundingSphere();
+  group.add(studInst);
+  disposables.push(studGeo, studMat);
+
+  // MotoGP Braking-Marker Distance Boards (150 / 100 / 50) before sharp bends
+  const brakeTexList = [150, 100, 50].map((d) => createBrakeBoardTexture(d));
+  brakeTexList.forEach((t) => disposables.push(t));
+  const brakeBoardGeo = new THREE.BoxGeometry(0.95, 1.35, 0.1);
+  const brakePostGeo = new THREE.CylinderGeometry(0.05, 0.05, 1.5, 6);
+  const brakePostMat = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.7 });
+  disposables.push(brakeBoardGeo, brakePostGeo, brakePostMat);
+  let boardsPlaced = 0;
+  for (let i = 26; i < sampleCount - 8 && boardsPlaced < 6; i += 28) {
+    const smp = samples[i];
+    if (Math.abs(smp.curvature) > 0.022) {
+      const outer = smp.curvature > 0 ? 1 : -1;
+      for (let bi = 0; bi < 3; bi++) {
+        const sIdx = Math.max(4, i - (3 - bi) * 5);
+        const bs = samples[sIdx];
+        const bg = new THREE.Group();
+        bg.position.set(
+          bs.position.x + bs.right.x * outer * (halfWidth + 1.5),
+          bs.position.y,
+          bs.position.z + bs.right.z * outer * (halfWidth + 1.5)
+        );
+        bg.rotation.y = Math.atan2(-bs.tangent.x, -bs.tangent.z);
+        const p = new THREE.Mesh(brakePostGeo, brakePostMat);
+        p.position.y = 0.75;
+        const bMat = new THREE.MeshStandardMaterial({ map: brakeTexList[bi], roughness: 0.55 });
+        disposables.push(bMat);
+        const board = new THREE.Mesh(brakeBoardGeo, bMat);
+        board.position.y = 1.6;
+        bg.add(p, board);
+        group.add(bg);
+      }
+      boardsPlaced++;
+    }
+  }
 
   // Realistic dry-stone hillside retaining walls along highway outer curves
   if (biome !== 'terai') {
@@ -883,80 +1104,138 @@ export function buildTrack(
   }
   disposables.push(utilPoleGeo, utilBarGeo, utilMat, wireMat);
 
-  // Realistic natural biome trees (muted earthy olive/cedar/evergreen + subtle laligurans rhododendron)
-  const treeCount = biome === 'himalaya' ? 95 : 195;
-  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.34, 3.8, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4b382a, roughness: 0.95 });
+  // Lush Location-Specific Evergreen Forests (dense multi-tier Deodar cedars, firs, Sal & undergrowth!)
+  const treeCount = biome === 'himalaya' ? 210 : 320;
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 4.2, 7);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3e2d20, roughness: 0.95 });
   const canopyGeo =
     biome === 'terai'
-      ? new THREE.IcosahedronGeometry(2.7, 1)
-      : new THREE.ConeGeometry(2.1, 6.8, 8);
+      ? new THREE.IcosahedronGeometry(2.9, 1)
+      : new THREE.ConeGeometry(2.55, 5.4, 8);
+  const upperCanopyGeo =
+    biome === 'terai'
+      ? new THREE.IcosahedronGeometry(2.05, 1)
+      : new THREE.ConeGeometry(1.7, 4.7, 8);
   const canopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.9,
+    roughness: 0.86,
     flatShading: false,
   });
 
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
   const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
+  const upperInst = new THREE.InstancedMesh(upperCanopyGeo, canopyMat, treeCount);
   const tint = new THREE.Color();
+  const topTint = new THREE.Color();
   let placedTrees = 0;
 
   for (let i = 0; i < treeCount * 2 && placedTrees < treeCount; i++) {
     const smp = samples[Math.floor(rand() * sampleCount)];
     const side = rand() > 0.5 ? 1 : -1;
-    const lateral = side * (halfWidth + 9 + rand() * 44);
+    const lateral = side * (halfWidth + 7.5 + rand() * 58);
     const tx = smp.position.x + smp.right.x * lateral;
     const tz = smp.position.z + smp.right.z * lateral;
-    const ty = smp.position.y - Math.max(0, (Math.abs(lateral) - halfWidth) * 0.16);
-    const s = 0.8 + rand() * 0.48;
+    const ty = groundHeightAt(tx, tz);
+    const s = 0.8 + rand() * 0.65;
 
-    dummy.position.set(tx, ty + 1.6 * s, tz);
+    dummy.position.set(tx, ty + 1.9 * s, tz);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(placedTrees, dummy.matrix);
 
-    dummy.position.set(tx, ty + (biome === 'terai' ? 4.1 : 4.8) * s, tz);
+    dummy.position.set(tx, ty + (biome === 'terai' ? 4.4 : 4.2) * s, tz);
     dummy.updateMatrix();
     canopyInst.setMatrixAt(placedTrees, dummy.matrix);
 
+    dummy.position.set(tx, ty + (biome === 'terai' ? 6.3 : 7.1) * s, tz);
+    dummy.rotation.y += 0.45;
+    dummy.updateMatrix();
+    upperInst.setMatrixAt(placedTrees, dummy.matrix);
+
     if (biome === 'himalaya') {
-      tint.setHex(rand() > 0.22 ? 0x2f453e : 0xaeb6bf);
+      tint.setHex(rand() > 0.2 ? 0x1e4033 : 0x2c4f44);
+      topTint.setHex(rand() > 0.42 ? 0xd8e2ec : 0x285442);
     } else if (biome === 'terai') {
-      tint.setHex(rand() > 0.35 ? 0x3b5932 : 0x526b39);
+      tint.setHex(rand() > 0.3 ? 0x214a22 : 0x33612c);
+      topTint.setHex(rand() > 0.5 ? 0x3e7032 : 0x4d7e39);
     } else {
-      tint.setHex(rand() > 0.1 ? (rand() > 0.5 ? 0x2f4d36 : 0x3c5c3b) : 0x8d2332);
+      const isRhodo = rand() > 0.88;
+      tint.setHex(isRhodo ? 0x991f31 : rand() > 0.45 ? 0x1f4729 : 0x2d5a34);
+      topTint.setHex(isRhodo ? 0xc22f44 : 0x386e3d);
     }
     canopyInst.setColorAt(placedTrees, tint);
+    upperInst.setColorAt(placedTrees, topTint);
     placedTrees++;
   }
   trunkInst.count = placedTrees;
   canopyInst.count = placedTrees;
+  upperInst.count = placedTrees;
   trunkInst.computeBoundingSphere();
   canopyInst.computeBoundingSphere();
-  group.add(trunkInst, canopyInst);
-  disposables.push(trunkGeo, trunkMat, canopyGeo, canopyMat);
+  upperInst.computeBoundingSphere();
+  group.add(trunkInst, canopyInst, upperInst);
+  disposables.push(trunkGeo, trunkMat, canopyGeo, upperCanopyGeo, canopyMat);
 
-  // Start / Finish Gantry
+  // Evergreen roadside shrubs & forest undergrowth clusters for grounded depth
+  const bushCount = 140;
+  const bushGeo = new THREE.DodecahedronGeometry(0.95, 0);
+  const bushMat = new THREE.MeshStandardMaterial({
+    color: biome === 'himalaya' ? 0x2d4a3d : biome === 'terai' ? 0x2d5926 : 0x274f2d,
+    roughness: 0.94,
+  });
+  const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
+  for (let bi = 0; bi < bushCount; bi++) {
+    const smp = samples[Math.floor(rand() * sampleCount)];
+    const side = rand() > 0.5 ? 1 : -1;
+    const lat = side * (halfWidth + 3.2 + rand() * 14);
+    const bx = smp.position.x + smp.right.x * lat;
+    const bz = smp.position.z + smp.right.z * lat;
+    const by = groundHeightAt(bx, bz);
+    dummy.position.set(bx, by + 0.55, bz);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(0.8 + rand() * 0.9, 0.5 + rand() * 0.55, 0.8 + rand() * 0.9);
+    dummy.updateMatrix();
+    bushInst.setMatrixAt(bi, dummy.matrix);
+  }
+  bushInst.computeBoundingSphere();
+  group.add(bushInst);
+  disposables.push(bushGeo, bushMat);
+
+  // MotoGP Steel Truss Start / Finish Gantry with Glowing LED Light Bars
   const buildGantry = (smp: TrackSample, text: string) => {
     const gantry = new THREE.Group();
     gantry.position.copy(smp.position);
     gantry.rotation.y = Math.atan2(smp.tangent.x, smp.tangent.z);
-    const gantryMat = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.45, metalness: 0.7 });
-    const pillarGeo = new THREE.BoxGeometry(0.6, 8.2, 0.6);
+    const gantryMat = new THREE.MeshStandardMaterial({ color: 0x1d222a, roughness: 0.38, metalness: 0.78 });
+    const pillarGeo = new THREE.BoxGeometry(0.65, 8.6, 0.65);
     for (const side of [-1, 1]) {
       const p = new THREE.Mesh(pillarGeo, gantryMat);
-      p.position.set(side * (halfWidth + 0.9), 4.1, 0);
+      p.position.set(side * (halfWidth + 0.95), 4.3, 0);
       gantry.add(p);
     }
     const bannerTex = createFinishBannerTexture(text);
     disposables.push(bannerTex);
-    const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.62 });
-    const banner = new THREE.Mesh(new THREE.BoxGeometry(roadWidth + 2.4, 2.1, 0.4), bannerMat);
+    const bannerMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.52, metalness: 0.12 });
+    const banner = new THREE.Mesh(new THREE.BoxGeometry(roadWidth + 2.6, 2.2, 0.45), bannerMat);
     banner.position.set(0, 7.6, 0);
     gantry.add(banner);
-    disposables.push(pillarGeo, gantryMat, bannerMat);
+
+    // Overhead starting light pods (glow nicely under bloom!)
+    const lightPodGeo = new THREE.BoxGeometry(0.55, 0.32, 0.55);
+    const lightPodMat = new THREE.MeshStandardMaterial({
+      color: 0xffd26a,
+      emissive: 0xff9e2c,
+      emissiveIntensity: 2.2,
+      roughness: 0.15,
+    });
+    for (let li = -2; li <= 2; li++) {
+      const pod = new THREE.Mesh(lightPodGeo, lightPodMat);
+      pod.position.set(li * 2.2, 6.25, 0.25);
+      gantry.add(pod);
+    }
+
+    disposables.push(pillarGeo, gantryMat, bannerMat, lightPodGeo, lightPodMat);
     return gantry;
   };
   group.add(buildGantry(samples[0], isSprint ? `${stage.originId.toUpperCase()} START` : stage.name));
@@ -978,6 +1257,127 @@ export function buildTrack(
   const poleGeo = new THREE.CylinderGeometry(0.1, 0.13, 7.5, 8);
   disposables.push(flagMat, poleMat, flagGeo, poleGeo);
 
+  // Authentic Red & White MotoGP / Asphalt corner apex curb rumble strips
+  const curbGeo = new THREE.BoxGeometry(0.65, 0.08, 3.0);
+  const curbRedMat = new THREE.MeshStandardMaterial({ color: 0xc22a22, roughness: 0.78 });
+  const curbWhiteMat = new THREE.MeshStandardMaterial({ color: 0xeaecef, roughness: 0.78 });
+  disposables.push(curbGeo, curbRedMat, curbWhiteMat);
+  const curbPoints: Array<{ pos: THREE.Vector3; yaw: number; red: boolean }> = [];
+  for (let i = 2; i < sampleCount - 2; i++) {
+    const smp = samples[i];
+    if (Math.abs(smp.curvature) > 0.017) {
+      const innerSide = smp.curvature > 0 ? -1 : 1;
+      curbPoints.push({
+        pos: new THREE.Vector3(
+          smp.position.x + smp.right.x * innerSide * (halfWidth - 0.15),
+          smp.position.y + 0.03,
+          smp.position.z + smp.right.z * innerSide * (halfWidth - 0.15)
+        ),
+        yaw: Math.atan2(smp.tangent.x, smp.tangent.z),
+        red: i % 2 === 0,
+      });
+    }
+  }
+  const redCurbs = curbPoints.filter((c) => c.red);
+  const whiteCurbs = curbPoints.filter((c) => !c.red);
+  if (redCurbs.length > 0) {
+    const inst = new THREE.InstancedMesh(curbGeo, curbRedMat, redCurbs.length);
+    redCurbs.forEach((c, idx) => {
+      dummy.position.copy(c.pos);
+      dummy.rotation.set(0, c.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.computeBoundingSphere();
+    group.add(inst);
+  }
+  if (whiteCurbs.length > 0) {
+    const inst = new THREE.InstancedMesh(curbGeo, curbWhiteMat, whiteCurbs.length);
+    whiteCurbs.forEach((c, idx) => {
+      dummy.position.copy(c.pos);
+      dummy.rotation.set(0, c.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.computeBoundingSphere();
+    group.add(inst);
+  }
+
+  // Regional Native Vegetation Accents: Tropical Palms & Golden Elephant Grass (Terai) OR Blooming Rhododendrons (Hills/Tea)
+  if (regionProfile.zone === 'terai-jungle' || regionProfile.zone === 'lumbini-sacred') {
+    for (let p = 0; p < 22; p++) {
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
+      const lat = side * (halfWidth + 7.5 + rand() * 28);
+      const palm = createRegionalPalm(disposables, 0.85 + rand() * 0.45);
+      palm.position.set(
+        smp.position.x + smp.right.x * lat,
+        smp.position.y - 0.5,
+        smp.position.z + smp.right.z * lat
+      );
+      palm.rotation.y = rand() * Math.PI * 2;
+      group.add(palm);
+    }
+    // Tall golden Terai Elephant Grass (`Kans`) clusters lining Chitwan/Lumbini shoulders
+    const grassGeo = new THREE.ConeGeometry(0.45, 2.2, 5);
+    const grassMat = new THREE.MeshStandardMaterial({ color: 0xb99e54, roughness: 0.94 });
+    const gCount = 110;
+    const gInst = new THREE.InstancedMesh(grassGeo, grassMat, gCount);
+    for (let gi = 0; gi < gCount; gi++) {
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
+      const lat = side * (halfWidth + 3.2 + rand() * 9.5);
+      dummy.position.set(
+        smp.position.x + smp.right.x * lat,
+        smp.position.y + 0.35,
+        smp.position.z + smp.right.z * lat
+      );
+      dummy.rotation.set((rand() - 0.5) * 0.25, rand() * Math.PI * 2, (rand() - 0.5) * 0.25);
+      dummy.scale.set(0.8 + rand() * 0.9, 0.65 + rand() * 0.95, 0.8 + rand() * 0.9);
+      dummy.updateMatrix();
+      gInst.setMatrixAt(gi, dummy.matrix);
+    }
+    gInst.computeBoundingSphere();
+    group.add(gInst);
+    disposables.push(grassGeo, grassMat);
+  } else if (
+    regionProfile.zone === 'tea-hills' ||
+    regionProfile.zone === 'mid-hills' ||
+    regionProfile.zone === 'valley-heritage'
+  ) {
+    // Iconic blooming Nepali Rhododendron (Lali Gurans) trees framing hill highways
+    const rCount = regionProfile.zone === 'tea-hills' ? 18 : 14;
+    for (let ri = 0; ri < rCount; ri++) {
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
+      const lat = side * (halfWidth + 8.5 + rand() * 24);
+      const rhodo = createRhododendronTree(disposables, 0.82 + rand() * 0.48);
+      rhodo.position.set(
+        smp.position.x + smp.right.x * lat,
+        smp.position.y - 0.9,
+        smp.position.z + smp.right.z * lat
+      );
+      rhodo.rotation.y = rand() * Math.PI * 2;
+      group.add(rhodo);
+    }
+  }
+
+  // Regional Natural & Cultural Heritage Landmarks + Open-World Discovery Beacons
+  const people: AnimatedVillager[] = [];
+  const landmarks: OpenWorldLandmark[] = [];
+  const beaconGeo = new THREE.CylinderGeometry(1.15, 2.2, 68, 12, 1, true);
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: 0xf4c661,
+    transparent: true,
+    opacity: 0.16,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  disposables.push(beaconGeo, beaconMat);
+
   const archCount = 7;
   for (let i = 1; i < archCount; i++) {
     const smp = samples[Math.floor((i / archCount) * (sampleCount - 1))];
@@ -996,49 +1396,135 @@ export function buildTrack(
     group.add(arch);
 
     const side = i % 2 === 0 ? 1 : -1;
-    if (i % 2 === 1) {
-      const stupa = createHimalayaStupa(1.1);
-      stupa.position.set(
-        smp.position.x + smp.right.x * side * (halfWidth + 13),
-        smp.position.y - 1.2,
-        smp.position.z + smp.right.z * side * (halfWidth + 13)
-      );
-      group.add(stupa);
-    } else if (biome !== 'himalaya') {
-      if (i % 4 === 2) {
-        const teaShop = createTeaShop(1.05);
-        teaShop.position.set(
-          smp.position.x + smp.right.x * side * (halfWidth + 11.5),
-          smp.position.y - 0.55,
-          smp.position.z + smp.right.z * side * (halfWidth + 11.5)
-        );
-        const faceRoadYaw = Math.atan2(-smp.right.x * side, -smp.right.z * side);
-        teaShop.rotation.y = faceRoadYaw;
-        group.add(teaShop);
-      } else {
-        const house = createNepaliHillHouse(1.0 + rand() * 0.25);
-        house.position.set(
-          smp.position.x + smp.right.x * side * (halfWidth + 14.5),
-          smp.position.y - 1.4,
-          smp.position.z + smp.right.z * side * (halfWidth + 14.5)
-        );
-        house.rotation.y = Math.atan2(smp.tangent.x, smp.tangent.z) + (rand() - 0.5) * 0.6;
-        group.add(house);
-      }
+    const faceRoadYaw = Math.atan2(-smp.right.x * side, -smp.right.z * side);
+    if (i <= 3 || i === 5) {
+      const lmKind = regionProfile.primaryLandmarks[(i - 1) % regionProfile.primaryLandmarks.length];
+      const landmark = createHeritageLandmark(lmKind, disposables, lmKind === 'boudha' ? 1.0 : 1.12);
+      const lx = smp.position.x + smp.right.x * side * (halfWidth + 16.5);
+      const lz = smp.position.z + smp.right.z * side * (halfWidth + 16.5);
+      const ly = groundHeightAt(lx, lz);
+      landmark.position.set(lx, ly + 0.1, lz);
+      landmark.rotation.y = faceRoadYaw;
+      group.add(landmark);
+
+      // Add Open-World Discovery Beacon pillar on each heritage site
+      const beacon = new THREE.Mesh(beaconGeo, beaconMat.clone());
+      disposables.push(beacon.material as THREE.Material);
+      beacon.position.set(lx, ly + 34, lz);
+      beacon.visible = false;
+      group.add(beacon);
+      const lmLabelMap: Record<string, string> = {
+        boudha: 'Boudha Peace Stupa',
+        pagoda: 'Newari Heritage Pagoda',
+        mayadevi: 'Maya Devi Sacred Temple',
+        machan: 'Chitwan Wildlife Machan',
+        monastery: 'Mustang Monastery',
+        teagarden: 'Ilam Tea Estate',
+        maniwall: 'Khumbu Mani Prayer Wall',
+      };
+      landmarks.push({
+        id: `lm-${i}-${lmKind}`,
+        name: lmLabelMap[lmKind] ?? regionProfile.heritageLabel,
+        position: new THREE.Vector3(lx, ly, lz),
+        radius: 34,
+        discovered: false,
+        beaconMesh: beacon,
+      });
+    } else if (i % 4 === 0 && biome !== 'himalaya') {
+      const teaShop = createTeaShop(1.05);
+      const tx = smp.position.x + smp.right.x * side * (halfWidth + 11.5);
+      const tz = smp.position.z + smp.right.z * side * (halfWidth + 11.5);
+      teaShop.position.set(tx, groundHeightAt(tx, tz) + 0.15, tz);
+      teaShop.rotation.y = faceRoadYaw;
+      group.add(teaShop);
+    } else {
+      const house = createNepaliHillHouse(1.0 + rand() * 0.25);
+      const hx = smp.position.x + smp.right.x * side * (halfWidth + 14.5);
+      const hz = smp.position.z + smp.right.z * side * (halfWidth + 14.5);
+      house.position.set(hx, groundHeightAt(hx, hz) - 0.1, hz);
+      house.rotation.y = Math.atan2(smp.tangent.x, smp.tangent.z) + (rand() - 0.5) * 0.6;
+      group.add(house);
     }
+  }
+
+  // Animated Nepali Villagers & Spectators wearing authentic regional traditional attire!
+  const spectatorCount = 8;
+  for (let si = 0; si < spectatorCount; si++) {
+    const atFinish = si >= 4;
+    const smp = atFinish ? samples[Math.max(0, sampleCount - 2)] : samples[Math.min(sampleCount - 1, 2)];
+    const side = si % 2 === 0 ? 1 : -1;
+    const lat = side * (halfWidth + 2.8 + (si % 4) * 1.15);
+    const px = smp.position.x + smp.right.x * lat + smp.tangent.x * ((si % 4) * 2.1 - 3);
+    const pz = smp.position.z + smp.right.z * lat + smp.tangent.z * ((si % 4) * 2.1 - 3);
+    const py = Math.max(smp.position.y - 0.1, groundHeightAt(px, pz));
+    const villager = createNepalVillager(regionProfile.zone, si, disposables, 'cheer');
+    villager.basePos.set(px, py, pz);
+    villager.root.position.copy(villager.basePos);
+    villager.root.rotation.y = Math.atan2(-smp.right.x * side, -smp.right.z * side);
+    group.add(villager.root);
+    people.push(villager);
+  }
+  const walkerCount = 14;
+  for (let wi = 0; wi < walkerCount; wi++) {
+    const smp = samples[Math.floor(((wi + 0.3) / walkerCount) * (sampleCount - 1))];
+    const side = wi % 2 === 0 ? -1 : 1;
+    const lat = side * (halfWidth + 3.8 + (wi % 3) * 1.2);
+    const px = smp.position.x + smp.right.x * lat;
+    const pz = smp.position.z + smp.right.z * lat;
+    const py = Math.max(smp.position.y - 0.15, groundHeightAt(px, pz));
+    const villager = createNepalVillager(regionProfile.zone, wi + 8, disposables, 'walk');
+    villager.basePos.set(px, py, pz);
+    villager.walkDir.copy(smp.tangent).normalize();
+    villager.root.position.copy(villager.basePos);
+    group.add(villager.root);
+    people.push(villager);
+  }
+
+  // Authentic Articulated Native Nepal Wildlife roaming visibly along roadsides & soaring overhead!
+  const animalCount = 22;
+  for (let ai = 0; ai < animalCount; ai++) {
+    const species = regionProfile.wildlifeSpecies[ai % regionProfile.wildlifeSpecies.length];
+    const smp = samples[Math.floor(((ai + 0.25) / animalCount) * (sampleCount - 1))];
+    const side = ai % 2 === 0 ? 1 : -1;
+    const isBird = species === 'monal';
+    const lat = side * (halfWidth + (isBird ? 5 + rand() * 14 : 4.8 + rand() * 9.5));
+    const animal = createNepalAnimal(species, disposables);
+    animal.root.scale.multiplyScalar(isBird ? 1.45 : 1.32);
+    const ax = smp.position.x + smp.right.x * lat;
+    const az = smp.position.z + smp.right.z * lat;
+    const baseY = isBird
+      ? smp.position.y + 10 + rand() * 10
+      : Math.max(smp.position.y - 0.15, groundHeightAt(ax, az));
+    animal.basePos.set(ax, baseY, az);
+    animal.root.position.copy(animal.basePos);
+    animal.root.rotation.y = Math.atan2(-smp.right.x * side, -smp.right.z * side) + (rand() - 0.5) * 0.9;
+    group.add(animal.root);
+    wildlife.push(animal);
   }
 
   // Dramatic suspension cable bridge scenic landmark in hills/himalaya
   if (biome !== 'terai') {
     const midSmp = samples[Math.floor(sampleCount * 0.35)];
     const bridge = createSuspensionBridge();
-    bridge.position.set(
-      midSmp.position.x + midSmp.right.x * 46,
-      midSmp.position.y - 8,
-      midSmp.position.z + midSmp.right.z * 46
-    );
+    const bx = midSmp.position.x + midSmp.right.x * 46;
+    const bz = midSmp.position.z + midSmp.right.z * 46;
+    const by = groundHeightAt(bx, bz) + 2;
+    bridge.position.set(bx, by, bz);
     bridge.rotation.y = Math.atan2(midSmp.tangent.x, midSmp.tangent.z);
     group.add(bridge);
+    const bBeacon = new THREE.Mesh(beaconGeo, beaconMat.clone());
+    disposables.push(bBeacon.material as THREE.Material);
+    bBeacon.position.set(bx, by + 34, bz);
+    bBeacon.visible = false;
+    group.add(bBeacon);
+    landmarks.push({
+      id: 'lm-bridge',
+      name: 'Himalayan Suspension Bridge',
+      position: new THREE.Vector3(bx, by, bz),
+      radius: 42,
+      discovered: false,
+      beaconMesh: bBeacon,
+    });
   }
 
   // On-track Obstacles, Crest Jump Ramps, and Boost Pads
@@ -1135,6 +1621,115 @@ export function buildTrack(
     }
   }
 
+  // Subway Surfers-style spinning embossed gold coin ribbons, apex lines & ramp-jump arcs
+  const coins: TrackCoin[] = [];
+  const coinCanvas = document.createElement('canvas');
+  coinCanvas.width = 128;
+  coinCanvas.height = 128;
+  const cCtx = coinCanvas.getContext('2d');
+  if (cCtx) {
+    const grad = cCtx.createRadialGradient(54, 48, 8, 64, 64, 64);
+    grad.addColorStop(0, '#fff2a6');
+    grad.addColorStop(0.55, '#f2b729');
+    grad.addColorStop(1, '#a86b08');
+    cCtx.fillStyle = grad;
+    cCtx.beginPath();
+    cCtx.arc(64, 64, 64, 0, Math.PI * 2);
+    cCtx.fill();
+    cCtx.strokeStyle = '#ffdf78';
+    cCtx.lineWidth = 7;
+    cCtx.beginPath();
+    cCtx.arc(64, 64, 52, 0, Math.PI * 2);
+    cCtx.stroke();
+    cCtx.strokeStyle = '#9c6006';
+    cCtx.lineWidth = 3;
+    cCtx.beginPath();
+    cCtx.arc(64, 64, 46, 0, Math.PI * 2);
+    cCtx.stroke();
+    // Stylized Himalayan peak / crown emblem in center
+    cCtx.fillStyle = '#fff5bf';
+    cCtx.beginPath();
+    cCtx.moveTo(64, 30);
+    cCtx.lineTo(84, 78);
+    cCtx.lineTo(72, 78);
+    cCtx.lineTo(64, 58);
+    cCtx.lineTo(56, 78);
+    cCtx.lineTo(44, 78);
+    cCtx.closePath();
+    cCtx.fill();
+  }
+  const coinFaceTex = new THREE.CanvasTexture(coinCanvas);
+  coinFaceTex.colorSpace = THREE.SRGBColorSpace;
+
+  const coinGeo = new THREE.CylinderGeometry(0.5, 0.5, 0.12, 20);
+  coinGeo.rotateX(Math.PI / 2);
+  const coinSideMat = new THREE.MeshStandardMaterial({
+    color: 0xffc83d,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.72,
+    roughness: 0.18,
+    metalness: 0.92,
+  });
+  const coinFaceMat = new THREE.MeshStandardMaterial({
+    map: coinFaceTex,
+    emissive: 0xffb824,
+    emissiveIntensity: 0.78,
+    roughness: 0.16,
+    metalness: 0.88,
+  });
+  const coinMats = [coinSideMat, coinFaceMat, coinFaceMat];
+  disposables.push(coinFaceTex, coinGeo, coinSideMat, coinFaceMat);
+
+  let cid = 0;
+  const addCoin = (s: number, lane: number, yOffset: number) => {
+    const clampedS = isClosed
+      ? ((s % totalLength) + totalLength) % totalLength
+      : THREE.MathUtils.clamp(s, 18, totalLength - 18);
+    const clampedLane = THREE.MathUtils.clamp(lane, -0.78, 0.78);
+    sampleAt(clampedS, tmpPos, tmpTan, tmpRight);
+    const mesh = new THREE.Mesh(coinGeo, coinMats);
+    mesh.position.set(
+      tmpPos.x + tmpRight.x * clampedLane * (halfWidth - 1.8),
+      tmpPos.y + yOffset,
+      tmpPos.z + tmpRight.z * clampedLane * (halfWidth - 1.8)
+    );
+    mesh.rotation.y = Math.atan2(tmpTan.x, tmpTan.z) + cid * 0.35;
+    group.add(mesh);
+    coins.push({
+      id: cid++,
+      s: clampedS,
+      lane: clampedLane,
+      yOffset,
+      mesh,
+      collected: false,
+    });
+  };
+
+  // Place coin arcs over every jump ramp
+  for (const obs of obstacles) {
+    if (obs.kind === 'ramp') {
+      for (let k = -1; k <= 3; k++) {
+        const arcS = obs.s + k * 4.5;
+        const arcY = k < 0 ? 1.1 : 1.3 + Math.sin(((k + 0.5) / 4) * Math.PI) * 2.15;
+        addCoin(arcS, obs.lane, arcY);
+      }
+    }
+  }
+
+  // Place Subway Surfers-style straight & sweeping racing-line coin ribbons
+  const ribbonCount = 9;
+  for (let r = 0; r < ribbonCount; r++) {
+    const baseS = ((r + 0.55) / (ribbonCount + 0.35)) * totalLength;
+    if (baseS < 42 || baseS > totalLength - 58) continue;
+    const count = r % 2 === 0 ? 6 : 5;
+    const startLane = (rand() * 2 - 1) * 0.62;
+    const sweep = r % 3 === 0 ? -startLane * 1.15 : 0;
+    for (let k = 0; k < count; k++) {
+      const frac = count > 1 ? k / (count - 1) : 0;
+      addCoin(baseS + k * 6.2, startLane + sweep * frac, 1.05);
+    }
+  }
+
   return {
     group,
     curve,
@@ -1145,6 +1740,12 @@ export function buildTrack(
     samples,
     sampleAt,
     obstacles,
+    coins,
+    regionProfile,
+    wildlife,
+    people,
+    landmarks,
+    groundHeightAt,
     minimapPath,
     projectToMinimap,
     dispose: () => {

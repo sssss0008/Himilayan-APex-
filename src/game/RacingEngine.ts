@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import type {
   BikeLivery,
   BikeSpec,
@@ -8,13 +12,17 @@ import type {
   LiveCityWeather,
   RaceStage,
   RouteMetrics,
+  VehicleClass,
   WeatherOverride,
 } from '../data/nepalCities';
 import { BIKE_FLEET, CITY_BY_ID, DEFAULT_LIVERIES } from '../data/nepalCities';
 import { RallyAudio } from './audio';
-import { buildMotorcycle, type BikeRig } from './bikeBuilder';
+import { type BikeRig } from './bikeBuilder';
+import { buildPlayableVehicle } from './vehicleBuilder';
 import { createContactShadowTexture } from './textures';
 import { buildTrack, type BuiltTrack } from './trackSystem';
+import { animateNepalWildlife } from './nepalHeritage';
+import { animateNepalPeople } from './nepalPeople';
 import { buildNepaliTraffic, type TrafficVehicleRig } from './trafficBuilder';
 
 export type GamePhase = 'title' | 'countdown' | 'racing' | 'paused' | 'finished' | 'replay';
@@ -115,6 +123,19 @@ export interface HudSnapshot {
   turboActive: boolean;
   slowMo: boolean;
   challengeName: string | null;
+  raceCoins: number;
+  coinCombo: number;
+  vehicleClass: VehicleClass;
+  regionTitle: string;
+  heritageLabel: string;
+  floraLabel: string;
+  faunaLabel: string;
+  freeRoam: boolean;
+  altitudeAglM: number;
+  voiceEnabled: boolean;
+  discoveredCount: number;
+  totalLandmarks: number;
+  lastDiscoveryName: string | null;
 }
 
 interface RivalState {
@@ -158,6 +179,49 @@ const _camLook = new THREE.Vector3();
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 
+const SpeedGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uSpeed: { value: 0 },
+    uBoost: { value: 0 },
+    uVignette: { value: 0.28 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uSpeed;
+    uniform float uBoost;
+    uniform float uVignette;
+    varying vec2 vUv;
+    void main() {
+      vec2 dir = vUv - 0.5;
+      float dist = length(dir);
+      float ca = (uSpeed * 0.0014 + uBoost * 0.0032) * dist * dist;
+      float r = texture2D(tDiffuse, vUv - dir * ca).r;
+      float g = texture2D(tDiffuse, vUv).g;
+      float b = texture2D(tDiffuse, vUv + dir * ca).b;
+      vec3 col = vec3(r, g, b);
+
+      // Filmic crisp contrast & subtle saturation lift
+      col = mix(col, smoothstep(0.0, 1.0, col), 0.14);
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(luma), col, 1.12 + uBoost * 0.12);
+
+      // Subtle cool-edge high-speed vignette
+      float vig = smoothstep(0.92, 0.34, dist * (1.0 + uBoost * 0.14));
+      col *= mix(1.0 - uVignette, 1.0, vig);
+
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
 function detectSoftwareGl(): boolean {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
@@ -183,6 +247,9 @@ export class RacingEngine {
   private rimLight: THREE.DirectionalLight;
   private isSoftwareGl: boolean;
   private maxAnisotropy: number;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private speedGradePass: ShaderPass | null = null;
   private audio = new RallyAudio();
 
   private track: BuiltTrack | null = null;
@@ -203,6 +270,7 @@ export class RacingEngine {
   private skidAccum = 0;
   private readonly maxSkids = 160;
   private skyDome: THREE.Mesh;
+  private skyTime = 0;
 
   // Config state
   private stage: RaceStage;
@@ -238,6 +306,7 @@ export class RacingEngine {
   private playerTurbo = 100;
   private turboActive = false;
   private wasTurboActive = false;
+  private wasNitroActive = false;
   private slowMo = false;
   private challengeRival: { name: string; targetTimeSec: number; color: string } | null = null;
   private topSpeedReached = 0;
@@ -276,6 +345,19 @@ export class RacingEngine {
   private sprayAccum = 0;
   private photoMode = false;
   private photoParams: PhotoParams = { yaw: 0.72, pitch: 1.9, dist: 5.4, fov: 46 };
+  private raceCoins = 0;
+  private coinCombo = 0;
+  private coinComboTimer = 0;
+  private coinBaseY: number[] = [];
+  private freeRoam = false;
+  private freePos = new THREE.Vector3();
+  private freeYaw = 0;
+  private freeAltAgl = 0;
+  private lastDiscoveryName: string | null = null;
+  private lastDiscoveryTimer = 0;
+  private wasAirbornePlane = false;
+  private yakWarnCooldown = 0;
+  private voiceEnabled = true;
 
   // Replay recording & playback state
   private replayFrames: ReplayFrame[] = [];
@@ -297,6 +379,7 @@ export class RacingEngine {
     nitro: false,
     turbo: false,
     wheelie: false,
+    descend: false,
   };
   private touchHeld = {
     throttle: false,
@@ -306,6 +389,7 @@ export class RacingEngine {
     nitro: false,
     turbo: false,
     wheelie: false,
+    descend: false,
   };
 
   constructor(
@@ -344,7 +428,7 @@ export class RacingEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.25, 1650);
+    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.25, 3200);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -353,36 +437,39 @@ export class RacingEngine {
     this.hemiLight = new THREE.HemisphereLight(0xa5c8e8, 0x4b4840, 0.72);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffeed0, 1.9);
+    this.sunLight = new THREE.DirectionalLight(0xffeed0, 2.05);
     this.sunLight.position.set(60, 110, 45);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(this.isSoftwareGl ? 1024 : 2048, this.isSoftwareGl ? 1024 : 2048);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 260;
-    const d = 50;
+    const d = 52;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x9ab3cf, 0.52);
+    this.rimLight = new THREE.DirectionalLight(0x8bb6e3, 0.62);
     this.rimLight.position.set(-40, 35, -50);
     this.scene.add(this.rimLight);
 
-    // Realistic atmospheric sky dome with Rayleigh horizon scattering, sun disk, and cloud haze bands
-    const skyGeo = new THREE.SphereGeometry(1300, 28, 16);
+    // Volumetric FBM cloud + Rayleigh/Mie atmospheric scattering + night starfield sky dome
+    const skyGeo = new THREE.SphereGeometry(2600, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        topColor: { value: new THREE.Color(0x285587) },
+        topColor: { value: new THREE.Color(0x1b467a) },
         horizonColor: { value: new THREE.Color(0xcfdbe6) },
-        sunDir: { value: new THREE.Vector3(0.45, 0.36, -0.8).normalize() },
+        sunDir: { value: new THREE.Vector3(60, 110, 45).normalize() },
         sunColor: { value: new THREE.Color(0xfff1cc) },
+        uTime: { value: 0 },
+        uNight: { value: 0 },
+        uCloudCover: { value: 0.48 },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -397,23 +484,93 @@ export class RacingEngine {
         uniform vec3 horizonColor;
         uniform vec3 sunDir;
         uniform vec3 sunColor;
+        uniform float uTime;
+        uniform float uNight;
+        uniform float uCloudCover;
         varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm(vec2 p) {
+          float sum = 0.0;
+          float amp = 0.5;
+          mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+          for (int i = 0; i < 4; i++) {
+            sum += amp * vnoise(p);
+            p = m * p;
+            amp *= 0.5;
+          }
+          return sum;
+        }
+
         void main() {
-          float h = clamp(vDir.y, 0.0, 1.0);
-          vec3 sky = mix(horizonColor, topColor, pow(h, 0.58));
-          // Subtle soft cloud band near upper horizon
-          float cloudBand = exp(-pow((h - 0.16) * 7.0, 2.0)) * (0.5 + 0.5 * sin(vDir.x * 11.0 + vDir.z * 7.0));
-          sky = mix(sky, mix(horizonColor, vec3(0.95), 0.35), cloudBand * 0.24);
-          // Sun glow & crisp solar disk
-          float sunDot = max(dot(vDir, sunDir), 0.0);
-          sky += sunColor * pow(sunDot, 12.0) * 0.35;
-          sky += sunColor * smoothstep(0.9965, 0.9988, sunDot) * 1.4;
+          vec3 dir = normalize(vDir);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 sky = mix(horizonColor, topColor, pow(h, 0.52));
+
+          // Sun Mie atmospheric glow & sharp solar disk
+          float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
+          sky += sunColor * pow(sunDot, 10.0) * mix(0.42, 0.08, uNight);
+          sky += sunColor * pow(sunDot, 64.0) * mix(0.65, 0.25, uNight);
+          sky += sunColor * smoothstep(0.997, 0.999, sunDot) * mix(2.2, 1.4, uNight);
+
+          // Layered drifting Himalayan cumulus/cirrus clouds
+          if (dir.y > 0.03) {
+            vec2 cuv = dir.xz / (dir.y + 0.16) * 1.45 + vec2(uTime * 0.009, uTime * 0.004);
+            float n = fbm(cuv);
+            float density = smoothstep(1.0 - uCloudCover - 0.14, 1.0 - uCloudCover + 0.36, n);
+            float edge = smoothstep(0.03, 0.22, dir.y);
+            vec3 cloudShade = mix(horizonColor * 0.82, vec3(1.0, 0.98, 0.95), 0.55 + 0.45 * pow(sunDot, 2.0));
+            cloudShade = mix(cloudShade, vec3(0.14, 0.18, 0.26), uNight * 0.85);
+            sky = mix(sky, cloudShade, density * edge * 0.72);
+          }
+
+          // Crisp twinkling Himalayan night stars
+          if (uNight > 0.05 && dir.y > 0.06) {
+            vec2 starUv = floor(dir.xz / (dir.y + 0.2) * 185.0);
+            float st = hash21(starUv);
+            if (st > 0.9935) {
+              float tw = 0.65 + 0.35 * sin(uTime * 3.0 + st * 90.0);
+              sky += vec3(0.88, 0.94, 1.0) * uNight * tw * smoothstep(0.06, 0.28, dir.y);
+            }
+          }
+
           gl_FragColor = vec4(sky, 1.0);
         }
       `,
     });
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyDome);
+
+    // GPU Post-Processing pipeline: selective-threshold UnrealBloom + cinematic speed-grade
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.setSize(width, height);
+      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.floor(width / 2), Math.floor(height / 2)),
+        0.28,
+        0.48,
+        0.88
+      );
+      this.composer.addPass(this.bloomPass);
+      this.speedGradePass = new ShaderPass(SpeedGradeShader);
+      this.composer.addPass(this.speedGradePass);
+    }
 
     this.shadowTexture = createContactShadowTexture();
 
@@ -656,6 +813,9 @@ export class RacingEngine {
     skyUniforms.topColor.value.copy(top);
     skyUniforms.horizonColor.value.copy(horizon);
     skyUniforms.sunColor.value.copy(sunCol);
+    skyUniforms.uNight.value = this.isDay ? 0.0 : 1.0;
+    skyUniforms.uCloudCover.value =
+      group === 'rain' || group === 'storm' ? 0.88 : group === 'fog' ? 0.78 : ov === 'golden' ? 0.44 : 0.52;
     this.baseSunIntensity = this.sunLight.intensity;
     this.baseHorizonHex = horizon.getHex();
     this.scene.background = horizon.clone();
@@ -734,45 +894,114 @@ export class RacingEngine {
 
     this.track = buildTrack(this.stage, this.maxAnisotropy, this.wetness, this.routeMetrics);
     this.scene.add(this.track.group);
+    this.coinBaseY = this.track.coins.map((c) => c.mesh.position.y);
 
-    this.playerRig = buildMotorcycle(this.bike, this.shadowTexture, {
+    this.playerRig = buildPlayableVehicle(this.bike, this.shadowTexture, {
       isPlayer: true,
       livery: this.livery,
     });
     this.scene.add(this.playerRig.root);
 
-    this.ghostRig = buildMotorcycle(this.bike, this.shadowTexture, { isGhost: true });
+    this.ghostRig = buildPlayableVehicle(this.bike, this.shadowTexture, { isGhost: true });
     this.ghostRig.root.visible = false;
     this.scene.add(this.ghostRig.root);
 
-    // 3 AI Rivals
-    const rivalConfigs = [
-      { id: 'r1', name: 'S. Tamang', spec: BIKE_FLEET[1], color: '#2b6cb0', lane: -0.45, pace: 0.91 },
-      { id: 'r2', name: 'P. Gurung', spec: BIKE_FLEET[2], color: '#b57b2a', lane: 0.42, pace: 0.87 },
-      { id: 'r3', name: 'A. Sherpa', spec: BIKE_FLEET[0], color: '#3b7352', lane: -0.1, pace: 0.83 },
-    ];
+    // 3 AI Rivals strictly matching player's chosen vehicle class (Bike vs Car vs SUV vs Truck vs Bus vs Plane!)
+    const playerClass: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    const byId = (id: BikeSpec['id']) =>
+      BIKE_FLEET.find((b) => b.id === id) ?? BIKE_FLEET[0];
+    const rivalConfigs: Array<{
+      id: string;
+      name: string;
+      spec: BikeSpec;
+      color: string;
+      accent: string;
+      num: string;
+      lane: number;
+      pace: number;
+    }> =
+      playerClass === 'plane'
+        ? [
+            { id: 'r1', name: 'Capt. Sherpa', spec: byId('yeti-twin-otter'), color: '#d83a2e', accent: '#f6f8fa', num: '9N-AKA', lane: -0.65, pace: 0.94 },
+            { id: 'r2', name: 'Capt. Gurung', spec: byId('yeti-twin-otter'), color: '#1b6cb3', accent: '#f0c441', num: '9N-ALM', lane: 0.65, pace: 0.89 },
+            { id: 'r3', name: 'Capt. Rai', spec: byId('yeti-twin-otter'), color: '#228258', accent: '#ffffff', num: '9N-AET', lane: 0.0, pace: 0.84 },
+          ]
+        : playerClass === 'bus'
+        ? [
+            { id: 'r1', name: 'S. Tamang', spec: byId('pokhara-coach-bus'), color: '#0f5c99', accent: '#f5b82e', num: 'BA-12', lane: -0.5, pace: 0.92 },
+            { id: 'r2', name: 'P. Gurung', spec: byId('pokhara-coach-bus'), color: '#b83227', accent: '#f7f3e8', num: 'GA-04', lane: 0.5, pace: 0.87 },
+            { id: 'r3', name: 'A. Sherpa', spec: byId('pokhara-coach-bus'), color: '#1f7a53', accent: '#f2c14e', num: 'NA-09', lane: -0.05, pace: 0.82 },
+          ]
+        : playerClass === 'truck'
+        ? [
+            { id: 'r1', name: 'S. Tamang', spec: byId('dakar-turbo-truck'), color: '#1e5aa8', accent: '#f5f5f0', num: '502', lane: -0.48, pace: 0.92 },
+            { id: 'r2', name: 'P. Gurung', spec: byId('dakar-turbo-truck'), color: '#b02a22', accent: '#f0b43b', num: '508', lane: 0.48, pace: 0.87 },
+            { id: 'r3', name: 'A. Sherpa', spec: byId('dakar-turbo-truck'), color: '#c98824', accent: '#1e242e', num: '514', lane: -0.04, pace: 0.83 },
+          ]
+        : playerClass === 'suv'
+        ? [
+            { id: 'r1', name: 'S. Tamang', spec: byId('mustang-4x4-suv'), color: '#b08b55', accent: '#232830', num: '71', lane: -0.46, pace: 0.92 },
+            { id: 'r2', name: 'P. Gurung', spec: byId('mustang-4x4-suv'), color: '#2b6cb0', accent: '#e5e9f0', num: '74', lane: 0.46, pace: 0.87 },
+            { id: 'r3', name: 'A. Sherpa', spec: byId('mustang-4x4-suv'), color: '#c85a1f', accent: '#1a1e24', num: '79', lane: -0.06, pace: 0.83 },
+          ]
+        : playerClass === 'car'
+        ? [
+            { id: 'r1', name: 'S. Tamang', spec: byId('apex-gt-car'), color: '#1f78c4', accent: '#ff7b29', num: '12', lane: -0.46, pace: 0.93 },
+            { id: 'r2', name: 'P. Gurung', spec: byId('pokhara-rally-car'), color: '#c62828', accent: '#f2f2ee', num: '44', lane: 0.46, pace: 0.88 },
+            { id: 'r3', name: 'A. Sherpa', spec: byId('apex-gt-car'), color: '#266b47', accent: '#e8c454', num: '08', lane: -0.06, pace: 0.84 },
+          ]
+        : [
+            { id: 'r1', name: 'S. Tamang', spec: byId('everest-rr'), color: '#2b6cb0', accent: '#e2e5ea', num: '19', lane: -0.45, pace: 0.91 },
+            { id: 'r2', name: 'P. Gurung', spec: byId('mustang-scrambler'), color: '#b57b2a', accent: '#1f2329', num: '33', lane: 0.42, pace: 0.87 },
+            { id: 'r3', name: 'A. Sherpa', spec: byId('himalaya-adv'), color: '#3b7352', accent: '#d49428', num: '09', lane: -0.1, pace: 0.83 },
+          ];
+    const startGap =
+      playerClass === 'plane'
+        ? 14
+        : playerClass === 'bus'
+        ? 13.5
+        : playerClass === 'truck'
+        ? 9.5
+        : playerClass === 'suv' || playerClass === 'car'
+        ? 7.2
+        : 5.5;
     rivalConfigs.forEach((cfg, idx) => {
-      const rig = buildMotorcycle(
-        { ...cfg.spec, primaryColor: cfg.color },
+      const baseLiv = DEFAULT_LIVERIES[cfg.spec.id] ?? DEFAULT_LIVERIES['himalaya-adv'];
+      const rig = buildPlayableVehicle(
+        { ...cfg.spec, primaryColor: cfg.color, accentColor: cfg.accent },
         this.shadowTexture,
         {
           riderColor: '#1b1d22',
           livery: {
-            ...DEFAULT_LIVERIES[cfg.spec.id],
+            ...baseLiv,
             primaryColor: cfg.color,
+            accentColor: cfg.accent,
+            numberPlate: cfg.num,
           },
         }
       );
       this.scene.add(rig.root);
       const diffMult =
         this.aiDifficulty === 'novice' ? 0.86 : this.aiDifficulty === 'sherpa' ? 1.1 : 1.0;
-      const baseMs = ((202 + this.stage.difficulty * 8) / 3.6) * cfg.pace * diffMult;
+      const baseSpeedKmh =
+        playerClass === 'plane'
+          ? 275
+          : playerClass === 'car'
+          ? 248
+          : playerClass === 'bus'
+          ? 168
+          : playerClass === 'truck'
+          ? 182
+          : playerClass === 'suv'
+          ? 198
+          : 202;
+      const baseMs = ((baseSpeedKmh + this.stage.difficulty * 8) / 3.6) * cfg.pace * diffMult;
       this.rivals.push({
         id: cfg.id,
         name: cfg.name,
         color: cfg.color,
         rig,
-        s: 6 + idx * 5.5,
+        s: 6 + idx * startGap,
         lane: cfg.lane,
         targetLane: cfg.lane,
         laneTimer: 1.5 + idx * 0.7,
@@ -838,6 +1067,7 @@ export class RacingEngine {
     this.playerTurbo = 100;
     this.turboActive = false;
     this.wasTurboActive = false;
+    this.wasNitroActive = false;
     this.topSpeedReached = 0;
     this.overtakes = 0;
     this.lastRank = 4;
@@ -856,6 +1086,25 @@ export class RacingEngine {
     this.gForceLong = 0;
     this.gradePct = 0;
     this.lastSectorIdx = 0;
+    this.raceCoins = 0;
+    this.coinCombo = 0;
+    this.coinComboTimer = 0;
+    this.freeAltAgl = 0;
+    this.lastDiscoveryName = null;
+    this.lastDiscoveryTimer = 0;
+    this.wasAirbornePlane = false;
+    this.yakWarnCooldown = 0;
+
+    if (this.track) {
+      for (const c of this.track.coins) {
+        c.collected = false;
+        c.mesh.visible = true;
+      }
+      for (const lm of this.track.landmarks) {
+        lm.discovered = false;
+        lm.beaconMesh.visible = this.freeRoam;
+      }
+    }
 
     if (targetPhase === 'countdown' || targetPhase === 'racing') {
       this.replayFrames = [];
@@ -873,9 +1122,20 @@ export class RacingEngine {
       this.skidWriteIdx = 0;
     }
 
+    const cls = this.bike.vehicleClass ?? 'bike';
+    const rGap =
+      cls === 'plane'
+        ? 14
+        : cls === 'bus'
+        ? 13
+        : cls === 'truck'
+        ? 9.2
+        : cls === 'car' || cls === 'suv'
+        ? 7.0
+        : 5.2;
     this.rivals.forEach((r, idx) => {
-      r.s = 5 + idx * 5.2;
-      r.lane = idx % 2 === 0 ? -0.4 : 0.4;
+      r.s = 5 + idx * rGap;
+      r.lane = idx % 2 === 0 ? -0.45 : 0.45;
       r.targetLane = r.lane;
       r.speed = 0;
       r.lean = 0;
@@ -937,6 +1197,11 @@ export class RacingEngine {
   public setTurboActive(active: boolean) {
     this.audio.unlock();
     this.touchHeld.turbo = active;
+  }
+
+  public playMissionComplete() {
+    this.audio.unlock();
+    this.audio.playMissionComplete();
   }
 
   public triggerHorn() {
@@ -1021,11 +1286,70 @@ export class RacingEngine {
     this.emitHud();
   }
 
+  public setVoiceEnabled(enabled: boolean) {
+    this.voiceEnabled = enabled;
+    this.audio.setVoiceEnabled(enabled);
+    this.emitHud();
+  }
+
+  public setTouchFlight(dir: 'climb' | 'descend', down: boolean) {
+    this.audio.unlock();
+    if (dir === 'climb') this.touchHeld.wheelie = down;
+    else this.touchHeld.descend = down;
+  }
+
   public startRace() {
     this.audio.unlock();
     this.showroomMode = false;
+    this.freeRoam = false;
     this.resetRaceState('countdown');
+    const originName = CITY_BY_ID[this.stage.originId]?.name ?? this.stage.title;
+    this.audio.speak(`Namaste! Welcome to ${originName}. Ready on the starting line.`, 1200);
     this.emitHud();
+  }
+
+  public startFreeRoam() {
+    this.audio.unlock();
+    this.showroomMode = false;
+    this.freeRoam = true;
+    this.resetRaceState('racing');
+    if (this.track) {
+      this.track.sampleAt(0, _pos, _tan, _right);
+      this.freePos.copy(_pos);
+      this.freeYaw = Math.atan2(-_tan.x, -_tan.z);
+      this.freeAltAgl = 0;
+      for (const lm of this.track.landmarks) {
+        lm.discovered = false;
+        lm.beaconMesh.visible = true;
+      }
+      this.rivals.forEach((r) => {
+        r.rig.root.visible = false;
+      });
+    }
+    const isPlane = (this.bike.vehicleClass ?? 'bike') === 'plane';
+    const region = this.track?.regionProfile.regionTitle ?? 'Nepal';
+    this.audio.playCrowdCheer();
+    this.audio.speak(
+      isPlane
+        ? `Open world flight over ${region}. Hold Q to climb, F to descend, and fly through golden beacons!`
+        : `Open world free roam in ${region}. Drive anywhere and discover glowing heritage beacons!`,
+      800
+    );
+    this.emitHud();
+  }
+
+  public exitFreeRoam() {
+    this.freeRoam = false;
+    this.freeAltAgl = 0;
+    this.rivals.forEach((r) => {
+      r.rig.root.visible = true;
+    });
+    if (this.track) {
+      for (const lm of this.track.landmarks) {
+        lm.beaconMesh.visible = false;
+      }
+    }
+    this.returnToTitle();
   }
 
   public togglePause() {
@@ -1037,13 +1361,22 @@ export class RacingEngine {
       this.audio.updateEngine(0, 1, false, false, 0, 0, this.wetness, 0, this.getCurrentElevationM());
       this.emitHud();
     } else if (this.phase === 'paused') {
-      this.phase = this.countdownTimer > 0 ? 'countdown' : 'racing';
+      this.phase = this.countdownTimer > 0 && !this.freeRoam ? 'countdown' : 'racing';
       this.emitHud();
     }
   }
 
   public returnToTitle() {
     this.photoMode = false;
+    this.freeRoam = false;
+    this.rivals.forEach((r) => {
+      r.rig.root.visible = true;
+    });
+    if (this.track) {
+      for (const lm of this.track.landmarks) {
+        lm.beaconMesh.visible = false;
+      }
+    }
     this.resetRaceState('title');
     this.audio.updateEngine(0, 1, false, false, 0);
     this.emitHud();
@@ -1176,28 +1509,61 @@ export class RacingEngine {
   private placeEntitiesOnTrack() {
     if (!this.track || !this.playerRig) return;
     const roadHalfUsable = this.track.halfWidth - 1.4;
+    const vClass: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    const leanFactor =
+      vClass === 'bike'
+        ? 1.0
+        : vClass === 'plane'
+        ? 0.92
+        : vClass === 'car'
+        ? 0.14
+        : vClass === 'suv'
+        ? 0.2
+        : 0.17;
 
-    this.track.sampleAt(this.playerS, _pos, _tan, _right);
-    this.playerRig.root.position.set(
-      _pos.x + _right.x * this.playerLane * roadHalfUsable,
-      _pos.y + this.playerAirY,
-      _pos.z + _right.z * this.playerLane * roadHalfUsable
-    );
-    const yaw = Math.atan2(-_tan.x, -_tan.z);
-    const pitch = Math.asin(THREE.MathUtils.clamp(_tan.y, -0.5, 0.5));
-    this.playerRig.root.rotation.order = 'YXZ';
-    this.playerRig.root.rotation.y = yaw;
-    this.playerRig.root.rotation.x = pitch + this.playerWheelie;
+    if (this.freeRoam) {
+      this.playerRig.root.position.set(
+        this.freePos.x,
+        this.freePos.y + this.freeAltAgl,
+        this.freePos.z
+      );
+      this.playerRig.root.rotation.order = 'YXZ';
+      this.playerRig.root.rotation.y = this.freeYaw;
+      this.playerRig.root.rotation.x = vClass === 'plane' ? this.playerWheelie : 0;
+      this.playerRig.bodyLean.rotation.z = -this.playerLean * leanFactor;
+      this.playerRig.riderTorso.rotation.z = vClass === 'bike' ? -this.playerLean * 0.48 : 0;
+      this.playerRig.steering.rotation.y = -this.playerSteer * (vClass === 'bike' ? 0.28 : 0.22);
+      this.playerRig.shadowMesh.position.y = 0.04 - this.freeAltAgl;
+      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.32, 1 - this.freeAltAgl * 0.014));
+      const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
+      beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      this.playerRig.riderTorso.visible =
+        this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
+    } else {
+      this.track.sampleAt(this.playerS, _pos, _tan, _right);
+      this.playerRig.root.position.set(
+        _pos.x + _right.x * this.playerLane * roadHalfUsable,
+        _pos.y + this.playerAirY + (vClass === 'plane' ? this.freeAltAgl : 0),
+        _pos.z + _right.z * this.playerLane * roadHalfUsable
+      );
+      const yaw = Math.atan2(-_tan.x, -_tan.z);
+      const pitch = Math.asin(THREE.MathUtils.clamp(_tan.y, -0.5, 0.5));
+      this.playerRig.root.rotation.order = 'YXZ';
+      this.playerRig.root.rotation.y = yaw;
+      this.playerRig.root.rotation.x = pitch + this.playerWheelie;
 
-    this.playerRig.bodyLean.rotation.z = -this.playerLean;
-    this.playerRig.riderTorso.rotation.z = -this.playerLean * 0.48;
-    this.playerRig.steering.rotation.y = -this.playerSteer * 0.28;
-    this.playerRig.shadowMesh.position.y = 0.035 - this.playerAirY;
-    this.playerRig.shadowMesh.scale.setScalar(Math.max(0.55, 1 - this.playerAirY * 0.08));
+      this.playerRig.bodyLean.rotation.z = -this.playerLean * leanFactor;
+      this.playerRig.riderTorso.rotation.z = vClass === 'bike' ? -this.playerLean * 0.48 : 0;
+      this.playerRig.steering.rotation.y = -this.playerSteer * (vClass === 'bike' ? 0.28 : 0.22);
+      const alt = this.playerAirY + (vClass === 'plane' ? this.freeAltAgl : 0);
+      this.playerRig.shadowMesh.position.y = 0.035 - alt;
+      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.35, 1 - alt * 0.025));
 
-    const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
-    beamMat.opacity = !this.isDay ? 0.24 : this.wetness > 0.45 ? 0.08 : 0;
-    this.playerRig.riderTorso.visible = this.cameraMode !== 'cockpit' || this.phase !== 'racing';
+      const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
+      beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      this.playerRig.riderTorso.visible =
+        this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
+    }
 
     this.sunLight.position.set(
       this.playerRig.root.position.x + 55,
@@ -1206,19 +1572,22 @@ export class RacingEngine {
     );
     this.sunLight.target.position.copy(this.playerRig.root.position);
 
-    for (const r of this.rivals) {
+    for (let i = 0; i < this.rivals.length; i++) {
+      const r = this.rivals[i];
+      if (!r.rig.root.visible) continue;
       this.track.sampleAt(r.s, _pos, _tan, _right);
+      const planeAlt = vClass === 'plane' ? 9 + i * 3.8 + Math.sin(this.skyTime * 0.8 + i) * 1.4 : 0;
       r.rig.root.position.set(
         _pos.x + _right.x * r.lane * roadHalfUsable,
-        _pos.y,
+        _pos.y + planeAlt,
         _pos.z + _right.z * r.lane * roadHalfUsable
       );
       r.rig.root.rotation.order = 'YXZ';
       r.rig.root.rotation.y = Math.atan2(-_tan.x, -_tan.z);
       r.rig.root.rotation.x = Math.asin(THREE.MathUtils.clamp(_tan.y, -0.5, 0.5));
-      r.rig.bodyLean.rotation.z = -r.lean;
+      r.rig.bodyLean.rotation.z = -r.lean * leanFactor;
       const rBeam = r.rig.headlightBeam.material as THREE.MeshBasicMaterial;
-      rBeam.opacity = !this.isDay ? 0.12 : 0;
+      rBeam.opacity = !this.isDay ? 0.16 : this.wetness > 0.4 ? 0.08 : 0;
     }
 
     for (const t of this.traffic) {
@@ -1270,6 +1639,7 @@ export class RacingEngine {
 
     if (this.phase === 'title') {
       this.titlePanTime += dt;
+      this.animateCoins(dt);
       this.placeEntitiesOnTrack();
       this.updateWeatherParticles(dt, this.playerRig.root.position);
       this.audio.updateEngine(0, 1, false, false, 0);
@@ -1309,7 +1679,10 @@ export class RacingEngine {
         this.countdownTimer = 0;
         this.phase = 'racing';
         this.audio.playCountdown(true);
+        this.audio.playCrowdCheer();
+        this.audio.speak('Go! Push for the apex!', 500, 1.08);
       }
+      this.animateCoins(dt);
       this.placeEntitiesOnTrack();
       this.updateWeatherParticles(dt, this.playerRig.root.position);
       return;
@@ -1346,58 +1719,202 @@ export class RacingEngine {
     this.turboActive = this.phase === 'racing' && turboPressed && canActivateTurbo;
     if (this.turboActive && !this.wasTurboActive) {
       this.audio.playTurboSpool();
+      this.audio.speak('Twin turbo engaged!', 4200, 1.08);
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.26);
     } else if (!this.turboActive && this.wasTurboActive) {
       this.audio.playBlowOff();
     }
     this.wasTurboActive = this.turboActive;
 
+    const nitroActiveNow =
+      this.phase === 'racing' && !this.turboActive && nitroPressed && this.playerNitro > 4;
+    if (nitroActiveNow && !this.wasNitroActive) {
+      this.playerSpeed += 8.5;
+      this.shakeIntensity = Math.max(this.shakeIntensity, 0.2);
+    }
+    this.wasNitroActive = nitroActiveNow;
+
     this.boosting =
-      this.phase === 'racing' &&
-      (this.turboActive || (nitroPressed && this.playerNitro > 4) || this.boostPadCooldown > 0);
+      this.phase === 'racing' && (this.turboActive || nitroActiveNow || this.boostPadCooldown > 0);
     if (this.boostPadCooldown > 0) this.boostPadCooldown -= simDt;
     if (this.rampCooldown > 0) this.rampCooldown -= simDt;
 
-    if (this.phase === 'racing') {
+    if (this.lastDiscoveryTimer > 0) {
+      this.lastDiscoveryTimer = Math.max(0, this.lastDiscoveryTimer - dt);
+      if (this.lastDiscoveryTimer <= 0) this.lastDiscoveryName = null;
+    }
+    if (this.yakWarnCooldown > 0) this.yakWarnCooldown -= dt;
+
+    if (this.phase === 'racing' && this.freeRoam) {
+      this.raceTimeSec += simDt;
+      const vClassFree: VehicleClass = this.bike.vehicleClass ?? 'bike';
+      const isPlaneFree = vClassFree === 'plane';
+      const climbPressed = wheeliePressed;
+      const descendPressed = this.held.descend || this.touchHeld.descend;
+      if (this.turboActive) {
+        this.playerTurbo = Math.max(0, this.playerTurbo - 28 * simDt);
+      } else {
+        this.playerTurbo = Math.min(100, this.playerTurbo + 7.5 * simDt);
+      }
+      if (nitroActiveNow) {
+        this.playerNitro = Math.max(0, this.playerNitro - 20 * simDt);
+      } else {
+        this.playerNitro = Math.min(stats.nitroMax, this.playerNitro + 10 * simDt);
+      }
+      const maxMs =
+        stats.topSpeedMs *
+        (this.turboActive ? 1.56 : this.boosting ? 1.35 : 1) *
+        (isPlaneFree ? 1.15 : 1);
+      const accelRate =
+        34 * stats.accelMult * (this.turboActive ? 2.2 : this.boosting ? 1.9 : 1);
+      if (throttle || this.boosting) {
+        this.playerSpeed += accelRate * simDt;
+      } else if (brake) {
+        this.playerSpeed -= (isPlaneFree ? 24 : 42) * simDt;
+      } else if (isPlaneFree && this.freeAltAgl > 2) {
+        this.playerSpeed *= Math.pow(0.92, simDt);
+      } else {
+        this.playerSpeed *= Math.pow(0.58, simDt);
+      }
+      this.playerSpeed = THREE.MathUtils.clamp(this.playerSpeed, 0, maxMs);
+      this.topSpeedReached = Math.max(this.topSpeedReached, this.playerSpeed * 3.6);
+
+      const steerInput = (right ? 1 : 0) - (left ? 1 : 0);
+      const turnRate =
+        (isPlaneFree ? 1.25 : 1.72) *
+        stats.handlingMult *
+        (0.32 + Math.min(1, this.playerSpeed / 22) * 0.68);
+      if (this.playerSpeed > 0.6 || Math.abs(steerInput) > 0) {
+        this.freeYaw -= steerInput * turnRate * simDt;
+      }
+      const fwdX = -Math.sin(this.freeYaw);
+      const fwdZ = -Math.cos(this.freeYaw);
+      this.freePos.x = THREE.MathUtils.clamp(this.freePos.x + fwdX * this.playerSpeed * simDt, -1220, 1220);
+      this.freePos.z = THREE.MathUtils.clamp(this.freePos.z + fwdZ * this.playerSpeed * simDt, -1220, 1220);
+      const groundY = this.track.groundHeightAt(this.freePos.x, this.freePos.z);
+      // Smoothly lift onto the highway surface if close to the road
+      this.freePos.y = groundY;
+
+      if (isPlaneFree) {
+        let targetPitch = 0;
+        if (climbPressed || (this.playerSpeed > 32 && this.freeAltAgl < 4 && !descendPressed)) {
+          this.freeAltAgl = Math.min(95, this.freeAltAgl + (climbPressed ? 20 : 10) * simDt);
+          targetPitch = 0.16;
+          if (!this.wasAirbornePlane && this.freeAltAgl > 3) {
+            this.wasAirbornePlane = true;
+            this.audio.speak('Airborne! Climbing above the Himalayas.', 3500);
+          }
+        } else if (descendPressed) {
+          this.freeAltAgl = Math.max(0, this.freeAltAgl - 22 * simDt);
+          targetPitch = -0.14;
+          if (this.freeAltAgl < 0.8) this.wasAirbornePlane = false;
+        }
+        this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, targetPitch, 5, simDt);
+      } else {
+        this.freeAltAgl = 0;
+        this.playerWheelie = THREE.MathUtils.damp(
+          this.playerWheelie,
+          vClassFree === 'bike' && climbPressed ? 0.18 : 0,
+          7,
+          simDt
+        );
+      }
+
+      this.playerSteer = THREE.MathUtils.damp(this.playerSteer, steerInput, 10, simDt);
+      this.playerLean = THREE.MathUtils.damp(
+        this.playerLean,
+        steerInput * 0.52 * Math.min(1, this.playerSpeed / 22),
+        8,
+        simDt
+      );
+
+      // Rotate wheels / flames
+      const wRot = (this.playerSpeed * simDt) / 0.36;
+      this.playerRig.frontWheel.rotation.x -= wRot;
+      this.playerRig.rearWheel.rotation.x -= wRot;
+      const flameScale = this.boosting ? 0.85 + Math.random() * 0.35 : 0.01;
+      this.playerRig.nitroFlame.scale.set(flameScale, flameScale, flameScale * 1.45);
+      const tFlame = this.turboActive ? 1.05 + Math.random() * 0.45 : 0.01;
+      this.playerRig.turboFlame.scale.set(tFlame, tFlame, tFlame * 1.9);
+
+      // Open-world landmark discovery beacons (+150 CR bonus!)
+      for (const lm of this.track.landmarks) {
+        if (lm.beaconMesh.visible) {
+          lm.beaconMesh.rotation.y += simDt * 1.2;
+        }
+        if (!lm.discovered) {
+          const dx = this.freePos.x - lm.x;
+          const dz = this.freePos.z - lm.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < (isPlaneFree ? 48 : 32)) {
+            lm.discovered = true;
+            lm.beaconMesh.visible = false;
+            this.creditsEarned += 150;
+            this.lastDiscoveryName = lm.name;
+            this.lastDiscoveryTimer = 4.2;
+            this.audio.playCrowdCheer();
+            this.audio.playSectorChime(true);
+            this.audio.speak(`Discovered ${lm.name}! Plus 150 credits.`, 800);
+          }
+        }
+      }
+
+      // Free-roam coins pickup
+      for (const coin of this.track.coins) {
+        if (coin.collected) continue;
+        const dist = coin.mesh.position.distanceTo(this.playerRig.root.position);
+        if (dist < (isPlaneFree ? 6.5 : 3.6)) {
+          coin.collected = true;
+          coin.mesh.visible = false;
+          this.raceCoins += 1;
+          this.coinCombo += 1;
+          this.coinComboTimer = 2.4;
+          this.audio.playCoinPickup(this.coinCombo);
+        }
+      }
+      this.animateCoins(simDt);
+      if (this.hornCooldown > 0) this.hornCooldown -= simDt;
+      if (this.hornActiveTimer > 0) this.hornActiveTimer -= simDt;
+    } else if (this.phase === 'racing') {
       this.raceTimeSec += simDt;
 
       if (this.turboActive) {
-        this.playerTurbo = Math.max(0, this.playerTurbo - 34 * simDt);
+        this.playerTurbo = Math.max(0, this.playerTurbo - 32 * simDt);
       } else {
-        const turboGain = 4.2 + (this.drafting ? 12 : 0) + (this.drifting ? 14 : 0);
+        const turboGain = 4.6 + (this.drafting ? 12 : 0) + (this.drifting ? 14 : 0);
         this.playerTurbo = Math.min(100, this.playerTurbo + turboGain * simDt);
       }
 
-      if (this.boosting && !this.turboActive && nitroPressed && this.boostPadCooldown <= 0) {
-        this.playerNitro = Math.max(0, this.playerNitro - 26 * simDt);
+      if (nitroActiveNow && this.boostPadCooldown <= 0) {
+        this.playerNitro = Math.max(0, this.playerNitro - 24 * simDt);
       } else {
-        const bonusRecharge = (this.drafting ? 16 : 0) + (this.drifting ? 14 : 0);
+        const bonusRecharge = (this.drafting ? 18 : 0) + (this.drifting ? 15 : 0);
         this.playerNitro = Math.min(
           stats.nitroMax,
-          this.playerNitro + (6.5 + bonusRecharge) * simDt
+          this.playerNitro + (8.0 + bonusRecharge) * simDt
         );
       }
 
       const maxMs =
         stats.topSpeedMs *
-        (this.turboActive ? 1.52 : this.boosting ? 1.28 : 1) *
-        (this.drafting ? 1.09 : 1);
+        (this.turboActive ? 1.56 : this.boosting ? 1.35 : 1) *
+        (this.drafting ? 1.1 : 1);
       const accelRate =
-        26 *
+        36 *
         stats.accelMult *
-        (this.turboActive ? 2.35 : this.boosting ? 1.78 : 1) *
-        (this.wetness > 0.35 ? 0.92 : 1);
+        (this.turboActive ? 2.45 : this.boosting ? 2.15 : 1) *
+        (this.wetness > 0.35 ? 0.94 : 1);
 
       if (throttle || this.boosting) {
         this.playerSpeed += accelRate * simDt;
       } else if (brake) {
-        this.playerSpeed -= 44 * simDt;
+        this.playerSpeed -= 48 * simDt;
       } else {
-        this.playerSpeed *= Math.pow(0.58, simDt);
+        this.playerSpeed *= Math.pow(0.62, simDt);
       }
 
-      if (Math.abs(this.playerLane) > 0.98) {
-        this.playerSpeed = Math.max(12, this.playerSpeed - 26 * simDt);
+      if (Math.abs(this.playerLane) > 0.98 && (this.bike.vehicleClass ?? 'bike') !== 'plane') {
+        this.playerSpeed = Math.max(12, this.playerSpeed - 24 * simDt);
       }
       this.playerSpeed = THREE.MathUtils.clamp(this.playerSpeed, 0, maxMs);
       this.topSpeedReached = Math.max(this.topSpeedReached, this.playerSpeed * 3.6);
@@ -1418,11 +1935,14 @@ export class RacingEngine {
 
       // Drift visual + spark bonus + persistent tire skid marks
       this.drifting =
-        Math.abs(steerInput) > 0.5 && this.playerSpeed > 32 && Math.abs(this.playerLatVel) > 0.8;
+        Math.abs(steerInput) > 0.5 &&
+        this.playerSpeed > 32 &&
+        Math.abs(this.playerLatVel) > 0.8 &&
+        (this.bike.vehicleClass ?? 'bike') !== 'plane';
       if (this.drifting && Math.random() > 0.55) {
         this.emitSparks(this.playerRig.root.position, 1, 3.2);
       }
-      if ((this.drifting || (brake && this.playerSpeed > 16)) && this.playerAirY < 0.1) {
+      if ((this.drifting || (brake && this.playerSpeed > 16)) && this.playerAirY < 0.1 && this.freeAltAgl < 0.3) {
         this.skidAccum += simDt;
         if (this.skidAccum >= 0.03) {
           this.skidAccum = 0;
@@ -1491,7 +2011,7 @@ export class RacingEngine {
       if (this.hornActiveTimer > 0) this.hornActiveTimer -= simDt;
 
       // Dynamic rear-tire dust plume / rain rooster-tail spray
-      if (this.playerSpeed > 14 && this.playerAirY < 0.15) {
+      if (this.playerSpeed > 14 && this.playerAirY < 0.15 && this.freeAltAgl < 0.5) {
         const rate = this.wetness > 0.25 ? 0.024 : 0.055;
         this.sprayAccum += simDt;
         if (this.sprayAccum >= rate && this.track) {
@@ -1501,16 +2021,43 @@ export class RacingEngine {
         }
       }
 
-      // Wheelie pitch & Jump Ramp gravity arc
-      const targetWheelie =
-        this.playerAirY > 0.05
-          ? 0.22
-          : wheeliePressed || (this.boosting && this.playerSpeed > 18)
-          ? this.turboActive
-            ? 0.24
-            : 0.18
-          : 0;
-      this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, targetWheelie, 8, simDt);
+      // Flight altitude control for plane OR wheelie pitch for motorcycles
+      const vClassRace: VehicleClass = this.bike.vehicleClass ?? 'bike';
+      const isBikeClass = vClassRace === 'bike';
+      const isPlaneClass = vClassRace === 'plane';
+      const descendPressed = this.held.descend || this.touchHeld.descend;
+      if (isPlaneClass) {
+        let pPitch = 0;
+        if (wheeliePressed || (this.playerSpeed > 36 && this.freeAltAgl < 4.5 && !descendPressed)) {
+          this.freeAltAgl = Math.min(38, this.freeAltAgl + (wheeliePressed ? 16 : 7.5) * simDt);
+          pPitch = 0.14;
+          if (!this.wasAirbornePlane && this.freeAltAgl > 3.5) {
+            this.wasAirbornePlane = true;
+            this.audio.speak('Airborne! Climbing above the Himalayas.', 3500);
+          }
+        } else if (descendPressed) {
+          this.freeAltAgl = Math.max(0, this.freeAltAgl - 18 * simDt);
+          pPitch = -0.12;
+          if (this.freeAltAgl < 0.8) this.wasAirbornePlane = false;
+        } else if (this.freeAltAgl > 0.5) {
+          // Gentle cruise leveling so plane flies effortlessly over road hazards
+          this.freeAltAgl = THREE.MathUtils.damp(this.freeAltAgl, Math.max(6, this.freeAltAgl), 0.35, simDt);
+        }
+        this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, pPitch, 5, simDt);
+      } else {
+        this.freeAltAgl = 0;
+        const targetWheelie =
+          this.playerAirY > 0.05
+            ? isBikeClass
+              ? 0.22
+              : 0.1
+            : isBikeClass && (wheeliePressed || (this.boosting && this.playerSpeed > 18))
+            ? this.turboActive
+              ? 0.24
+              : 0.18
+            : 0;
+        this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, targetWheelie, 8, simDt);
+      }
 
       if (this.playerAirY > 0 || this.playerAirVel > 0) {
         this.playerAirVel -= 26 * simDt;
@@ -1540,6 +2087,14 @@ export class RacingEngine {
           if (this.lap < this.stage.laps) {
             this.lap += 1;
             this.audio.playLapChime();
+            if (this.lap === this.stage.laps) {
+              this.audio.speak('Final lap! Push to the apex!', 2500);
+            }
+            // Respawn coins for the next lap for continuous Subway Surfers-style coin runs
+            for (const c of this.track.coins) {
+              c.collected = false;
+              c.mesh.visible = true;
+            }
           } else {
             this.finishRace();
           }
@@ -1557,6 +2112,7 @@ export class RacingEngine {
         const gained = this.lastRank - currRank;
         this.overtakes += gained;
         const passed = this.rivals[Math.min(this.rivals.length - 1, currRank - 1)];
+        this.audio.speak('Clean overtake!', 4200, 1.08);
         this.replayHighlights.push({
           id: this.replayHighlights.length + 1,
           label: `P${currRank} Overtake`,
@@ -1577,32 +2133,34 @@ export class RacingEngine {
       const tFlame = this.turboActive ? 1.05 + Math.random() * 0.45 : 0.01;
       this.playerRig.turboFlame.scale.set(tFlame, tFlame, tFlame * 1.9);
 
-      // Obstacles, Boost Pads & Crest Jump Ramps
+      // Obstacles, Boost Pads & Crest Jump Ramps (planes above 2.5m fly safely over obstacles!)
       const roadHalfUsable = this.track.halfWidth - 1.4;
+      const totalAlt = this.playerAirY + this.freeAltAgl;
       for (const obs of this.track.obstacles) {
         const ds = Math.abs(obs.s - this.playerS);
         if (ds < 2.6) {
           const dLat = Math.abs(
             obs.lane * (this.track.halfWidth - 2.2) - this.playerLane * roadHalfUsable
           );
-          if (dLat < obs.radius + 0.55) {
+          if (dLat < obs.radius + (isPlaneClass ? 2.4 : 0.55)) {
             if (obs.kind === 'boost') {
               if (this.boostPadCooldown <= 0.15) {
-                this.boostPadCooldown = 1.05;
-                this.playerNitro = Math.min(stats.nitroMax, this.playerNitro + 24);
-                this.playerTurbo = Math.min(100, this.playerTurbo + 30);
+                this.boostPadCooldown = 1.15;
+                this.playerSpeed = Math.min(stats.topSpeedMs * 1.48, this.playerSpeed + 13);
+                this.playerNitro = Math.min(stats.nitroMax, this.playerNitro + 28);
+                this.playerTurbo = Math.min(100, this.playerTurbo + 32);
                 this.audio.playBoostPad();
-                this.shakeIntensity = Math.max(this.shakeIntensity, 0.25);
+                this.shakeIntensity = Math.max(this.shakeIntensity, 0.28);
               }
             } else if (obs.kind === 'ramp') {
-              if (this.rampCooldown <= 0 && this.playerSpeed > 18) {
+              if (this.rampCooldown <= 0 && this.playerSpeed > 18 && !isPlaneClass) {
                 this.rampCooldown = 1.2;
                 this.playerAirVel = Math.min(11.5, 6.2 + this.playerSpeed * 0.08);
                 this.playerNitro = Math.min(stats.nitroMax, this.playerNitro + 10);
                 this.playerTurbo = Math.min(100, this.playerTurbo + 15);
                 this.audio.playBoostPad();
               }
-            } else if (this.playerAirY < 0.7 && this.hitstopTimer <= 0 && this.hitFlash < 0.2) {
+            } else if (totalAlt < 1.8 && this.hitstopTimer <= 0 && this.hitFlash < 0.2) {
               this.playerSpeed *= 0.52;
               this.hitstopTimer = 0.045;
               this.shakeIntensity = 0.82;
@@ -1613,6 +2171,49 @@ export class RacingEngine {
           }
         }
       }
+
+      // Subway Surfers-style gold coin magnet & pickup detection
+      if (this.coinComboTimer > 0) {
+        this.coinComboTimer -= simDt;
+        if (this.coinComboTimer <= 0) this.coinCombo = 0;
+      }
+      const vClassNow: VehicleClass = this.bike.vehicleClass ?? 'bike';
+      const pickupLat =
+        vClassNow === 'plane'
+          ? 4.5
+          : vClassNow === 'bus'
+          ? 2.85
+          : vClassNow === 'truck'
+          ? 2.65
+          : vClassNow === 'suv'
+          ? 2.3
+          : vClassNow === 'car'
+          ? 2.25
+          : 1.75;
+      const pickupS = vClassNow === 'bus' ? 5.2 : vClassNow === 'truck' ? 3.8 : 2.9;
+      for (const coin of this.track.coins) {
+        if (coin.collected) continue;
+        const dsRaw = Math.abs(coin.s - this.playerS);
+        const ds = this.track.isClosed ? Math.min(dsRaw, totalLen - dsRaw) : dsRaw;
+        if (ds < pickupS) {
+          const dLat = Math.abs(
+            coin.lane * (this.track.halfWidth - 1.8) - this.playerLane * roadHalfUsable
+          );
+          const dY = isPlaneClass ? 0 : Math.abs(coin.yOffset - (this.playerAirY + 1.05));
+          if (dLat < pickupLat && dY < 2.25) {
+            coin.collected = true;
+            coin.mesh.visible = false;
+            this.raceCoins += 1;
+            this.coinCombo += 1;
+            this.coinComboTimer = 2.4;
+            this.playerNitro = Math.min(stats.nitroMax, this.playerNitro + 2.2);
+            this.playerTurbo = Math.min(100, this.playerTurbo + 2.0);
+            this.audio.playCoinPickup(this.coinCombo);
+            this.emitSparks(coin.mesh.position, 6, 4.5);
+          }
+        }
+      }
+      this.animateCoins(simDt);
 
       // Record Replay Telemetry (~12 Hz)
       this.replayRecordAccum += simDt;
@@ -1679,17 +2280,21 @@ export class RacingEngine {
             r.finishTimeSec = this.raceTimeSec;
           }
         }
-        const wr = (r.speed * simDt) / 0.36;
+        const vCls: VehicleClass = this.bike.vehicleClass ?? 'bike';
+        const rWheelR = vCls === 'bus' ? 0.56 : vCls === 'truck' ? 0.62 : vCls === 'suv' ? 0.48 : 0.37;
+        const wr = (r.speed * simDt) / rWheelR;
         r.rig.frontWheel.rotation.x -= wr;
         r.rig.rearWheel.rotation.x -= wr;
 
-        if (this.phase === 'racing') {
+        if (this.phase === 'racing' && !this.freeRoam && vCls !== 'plane') {
           const ds = Math.abs(r.s - this.playerS);
           const roadHalfUsable = this.track.halfWidth - 1.4;
           const dLat = Math.abs((r.lane - this.playerLane) * roadHalfUsable);
-          if (ds < 1.9 && dLat < 1.15 && this.playerAirY < 0.7) {
+          const rHitS = vCls === 'bus' ? 7.2 : vCls === 'truck' ? 5.6 : vCls === 'suv' || vCls === 'car' ? 3.9 : 1.9;
+          const rHitLat = vCls === 'bus' ? 2.6 : vCls === 'truck' ? 2.5 : vCls === 'suv' || vCls === 'car' ? 2.1 : 1.15;
+          if (ds < rHitS && dLat < rHitLat && this.playerAirY < 0.7) {
             const push = Math.sign(this.playerLane - r.lane) || 1;
-            this.playerLatVel += push * 1.4;
+            this.playerLatVel += push * 1.45;
             this.shakeIntensity = Math.max(this.shakeIntensity, 0.36);
             this.emitSparks(this.playerRig.root.position, 8, 7);
           }
@@ -1708,11 +2313,17 @@ export class RacingEngine {
       if (t.rig.kind === 'yak') {
         // Yaks slowly wander / cross across the mountain pass highway
         t.lane = Math.sin(this.raceTimeSec * 0.45 + t.phaseOffset) * 0.72;
-        const dsAhead = this.track.isClosed
-          ? (t.s - this.playerS + totalLen) % totalLen
-          : t.s - this.playerS;
-        if (dsAhead > 3 && dsAhead < 85) {
-          this.yakAhead = true;
+        if (!this.freeRoam) {
+          const dsAhead = this.track.isClosed
+            ? (t.s - this.playerS + totalLen) % totalLen
+            : t.s - this.playerS;
+          if (dsAhead > 3 && dsAhead < 85 && this.freeAltAgl < 2.2) {
+            this.yakAhead = true;
+            if (this.yakWarnCooldown <= 0 && dsAhead < 55) {
+              this.yakWarnCooldown = 11;
+              this.audio.speak('Watch out! Yak crossing ahead.', 4500, 1.08);
+            }
+          }
         }
       } else {
         t.rig.wheels.forEach((w) => {
@@ -1720,7 +2331,7 @@ export class RacingEngine {
         });
       }
 
-      if (this.phase === 'racing' && this.playerAirY < 1.2) {
+      if (this.phase === 'racing' && !this.freeRoam && this.playerAirY + this.freeAltAgl < 1.8) {
         const ds = Math.abs(t.s - this.playerS);
         const dLat = Math.abs((t.lane - this.playerLane) * roadHalfUsable);
         const hitDist =
@@ -1928,6 +2539,13 @@ export class RacingEngine {
     const overtakeBonus = this.overtakes * 45;
     this.creditsEarned = baseReward + weatherBonus + overtakeBonus + this.stage.difficulty * 35;
     this.audio.playFinishFanfare(pos === 1);
+    this.audio.playCrowdCheer();
+    this.audio.speak(
+      pos === 1
+        ? `Victory! First place finish in ${this.stage.title}!`
+        : `Finish! Position ${pos} in ${this.stage.title}.`,
+      600
+    );
     this.emitHud();
   }
 
@@ -1977,15 +2595,46 @@ export class RacingEngine {
     }
 
     if (this.phase === 'title') {
-      const ang = this.titlePanTime * (this.showroomMode ? 0.55 : 0.22) + 0.65;
-      const dist = this.showroomMode ? 3.85 : 5.4;
+      const vc: VehicleClass = this.bike.vehicleClass ?? 'bike';
+      const ang = this.titlePanTime * (this.showroomMode ? 0.55 : 0.22) + 0.68;
+      const classDistBoost =
+        vc === 'plane'
+          ? 7.8
+          : vc === 'bus'
+          ? 6.4
+          : vc === 'truck'
+          ? 3.8
+          : vc === 'suv'
+          ? 1.8
+          : vc === 'car'
+          ? 1.25
+          : 0;
+      const classHeightBoost =
+        vc === 'plane'
+          ? 2.2
+          : vc === 'bus'
+          ? 1.85
+          : vc === 'truck'
+          ? 1.4
+          : vc === 'suv'
+          ? 0.65
+          : vc === 'car'
+          ? -0.15
+          : 0;
+      const dist = (this.showroomMode ? 3.95 : 5.5) + classDistBoost;
       _camDesired.set(
         bikePos.x + Math.sin(ang) * dist,
-        bikePos.y + (this.showroomMode ? 1.55 : 2.15 + Math.sin(this.titlePanTime * 0.4) * 0.25),
+        bikePos.y +
+          (this.showroomMode ? 1.55 : 2.15 + Math.sin(this.titlePanTime * 0.4) * 0.25) +
+          classHeightBoost,
         bikePos.z + Math.cos(ang) * dist
       );
       this.camera.position.lerp(_camDesired, 1 - Math.exp(-4.5 * dt));
-      _camLook.set(bikePos.x, bikePos.y + (this.showroomMode ? 0.92 : 1.15), bikePos.z);
+      _camLook.set(
+        bikePos.x,
+        bikePos.y + (this.showroomMode ? 0.92 : 1.15) + classHeightBoost * 0.55,
+        bikePos.z
+      );
       this.camera.lookAt(_camLook);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.showroomMode ? 48 : 54, 4, dt);
       this.camera.updateProjectionMatrix();
@@ -2045,15 +2694,21 @@ export class RacingEngine {
       return;
     }
 
+    // Use player's true forward heading during free roam
+    const fwd = this.freeRoam
+      ? _vA.set(-Math.sin(this.freeYaw), 0, -Math.cos(this.freeYaw))
+      : _vA.copy(_tan);
+
     if (this.cameraMode === 'cockpit') {
-      // First-person rider helmet perspective looking right over live digital dash & handlebars
-      _vA.copy(_tan).multiplyScalar(-0.08);
-      _camDesired.copy(bikePos).add(_vA);
-      _camDesired.y += 1.46;
+      const vcCockpit: VehicleClass = this.bike.vehicleClass ?? 'bike';
+      const eyeY =
+        vcCockpit === 'plane' ? 2.25 : vcCockpit === 'bus' ? 2.45 : vcCockpit === 'truck' ? 2.55 : 1.46;
+      const fwdOff = vcCockpit === 'plane' ? 1.25 : vcCockpit === 'bus' ? 3.6 : -0.08;
+      _camDesired.copy(bikePos).addScaledVector(fwd, fwdOff);
+      _camDesired.y += eyeY;
       this.camera.position.lerp(_camDesired, 1 - Math.exp(-26 * dt));
-      _vB.copy(_tan).multiplyScalar(14);
-      _camLook.copy(bikePos).add(_vB);
-      _camLook.y += 1.24 + this.playerWheelie * 0.85;
+      _camLook.copy(bikePos).addScaledVector(fwd, 18);
+      _camLook.y += eyeY - 0.16 + this.playerWheelie * 3.5;
       this.camera.lookAt(_camLook);
       this.camera.fov = THREE.MathUtils.damp(
         this.camera.fov,
@@ -2065,12 +2720,40 @@ export class RacingEngine {
       return;
     }
 
-    const backDist = this.cameraMode === 'chase' ? 6.6 : this.cameraMode === 'close' ? 4.35 : 1.1;
-    const height = this.cameraMode === 'chase' ? 3.15 : this.cameraMode === 'close' ? 2.2 : 1.38;
+    const vc: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    const extraBack =
+      vc === 'plane'
+        ? 9.2
+        : vc === 'bus'
+        ? 6.6
+        : vc === 'truck'
+        ? 3.4
+        : vc === 'suv'
+        ? 1.5
+        : vc === 'car'
+        ? 1.0
+        : 0;
+    const extraH =
+      vc === 'plane'
+        ? 2.6
+        : vc === 'bus'
+        ? 2.35
+        : vc === 'truck'
+        ? 1.8
+        : vc === 'suv'
+        ? 0.72
+        : vc === 'car'
+        ? -0.18
+        : 0;
+    const backDist =
+      (this.cameraMode === 'chase' ? 6.6 : this.cameraMode === 'close' ? 4.35 : 1.1) +
+      (this.cameraMode === 'low' ? extraBack * 0.25 : extraBack);
+    const height =
+      (this.cameraMode === 'chase' ? 3.15 : this.cameraMode === 'close' ? 2.2 : 1.38) +
+      (this.cameraMode === 'low' ? extraH * 0.35 : extraH);
     const lookAhead = this.cameraMode === 'low' ? 18 : 10;
 
-    _vA.copy(_tan).multiplyScalar(-backDist);
-    _camDesired.copy(bikePos).add(_vA);
+    _camDesired.copy(bikePos).addScaledVector(fwd, -backDist);
     _camDesired.y += height;
 
     if (this.shakeIntensity > 0.01) {
@@ -2081,10 +2764,14 @@ export class RacingEngine {
     const smooth = this.cameraMode === 'low' ? 18 : 8.5;
     this.camera.position.lerp(_camDesired, 1 - Math.exp(-smooth * dt));
 
-    _vB.copy(_tan).multiplyScalar(lookAhead);
-    _camLook.copy(bikePos).add(_vB);
-    _camLook.y += this.cameraMode === 'low' ? 1.1 : 1.45;
+    _camLook.copy(bikePos).addScaledVector(fwd, lookAhead);
+    _camLook.y += (this.cameraMode === 'low' ? 1.1 : 1.45) + extraH * 0.4;
+    this.camera.up.set(0, 1, 0);
     this.camera.lookAt(_camLook);
+    // Authentic MotoGP/Asphalt lean roll banking during high-speed hairpins & flight turns
+    const bankScale = vc === 'bike' || vc === 'plane' ? 0.22 : 0.09;
+    const bank = THREE.MathUtils.clamp(-this.playerLean * bankScale, -0.14, 0.14);
+    this.camera.rotateZ(bank);
 
     const targetFov =
       58 +
@@ -2092,6 +2779,20 @@ export class RacingEngine {
       (this.turboActive ? 17 : this.boosting ? 9 : 0);
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
     this.camera.updateProjectionMatrix();
+  }
+
+  private animateCoins(dt: number) {
+    if (!this.track) return;
+    for (let i = 0; i < this.track.coins.length; i++) {
+      const c = this.track.coins[i];
+      if (!c.collected) {
+        c.mesh.rotation.y += dt * 3.1;
+        const baseY = this.coinBaseY[i];
+        if (typeof baseY === 'number') {
+          c.mesh.position.y = baseY + Math.sin(this.skyTime * 3.4 + i * 0.55) * 0.14;
+        }
+      }
+    }
   }
 
   private computePosition(): number {
@@ -2212,6 +2913,19 @@ export class RacingEngine {
       turboActive: this.turboActive,
       slowMo: this.slowMo,
       challengeName: this.challengeRival?.name ?? null,
+      raceCoins: this.raceCoins,
+      coinCombo: this.coinCombo,
+      vehicleClass: this.bike.vehicleClass ?? 'bike',
+      regionTitle: this.track.regionProfile.regionTitle,
+      heritageLabel: this.track.regionProfile.heritageLabel,
+      floraLabel: this.track.regionProfile.floraLabel,
+      faunaLabel: this.track.regionProfile.faunaLabel,
+      freeRoam: this.freeRoam,
+      altitudeAglM: Math.round(this.freeAltAgl + this.playerAirY),
+      voiceEnabled: this.voiceEnabled,
+      discoveredCount: this.track.landmarks.filter((l) => l.discovered).length,
+      totalLandmarks: this.track.landmarks.length,
+      lastDiscoveryName: this.lastDiscoveryName,
     });
   }
 
@@ -2242,9 +2956,62 @@ export class RacingEngine {
     this.lastFrameTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+    this.skyTime += dt;
+    const skyUniforms = (this.skyDome.material as THREE.ShaderMaterial).uniforms;
+    skyUniforms.uTime.value = this.skyTime;
+
     this.updateSimulation(dt);
+    if (this.track?.wildlife.length) {
+      animateNepalWildlife(this.track.wildlife, this.skyTime);
+    }
+    if (this.track?.people.length) {
+      animateNepalPeople(this.track.people, this.skyTime);
+    }
+    // Spin aircraft propellers & strobe navigation lights
+    const propSpin = dt * (18 + this.playerSpeed * 0.65);
+    if (this.playerRig?.propellers?.length) {
+      for (const p of this.playerRig.propellers) p.rotation.z += propSpin;
+    }
+    if (this.playerRig?.navLightMats?.length) {
+      const pulse = Math.sin(this.skyTime * 8) > 0.65 ? 4.5 : 1.0;
+      for (const m of this.playerRig.navLightMats) m.emissiveIntensity = pulse;
+    }
+    for (const r of this.rivals) {
+      if (r.rig.propellers?.length) {
+        const rs = dt * (18 + r.speed * 0.65);
+        for (const p of r.rig.propellers) p.rotation.z += rs;
+      }
+      if (r.rig.navLightMats?.length) {
+        const pulse = Math.sin(this.skyTime * 8 + r.s) > 0.65 ? 4.0 : 1.0;
+        for (const m of r.rig.navLightMats) m.emissiveIntensity = pulse;
+      }
+    }
     this.updateCamera(dt);
-    this.renderer.render(this.scene, this.camera);
+
+    if (this.composer) {
+      const speedNorm = THREE.MathUtils.clamp(this.playerSpeed / 70, 0, 1);
+      const boostNorm = this.turboActive ? 1.0 : this.boosting ? 0.55 : 0.0;
+      if (this.bloomPass) {
+        this.bloomPass.strength = THREE.MathUtils.damp(
+          this.bloomPass.strength,
+          (!this.isDay ? 0.44 : 0.28) + boostNorm * 0.2,
+          6,
+          dt
+        );
+      }
+      if (this.speedGradePass) {
+        this.speedGradePass.uniforms.uSpeed.value = speedNorm;
+        this.speedGradePass.uniforms.uBoost.value = THREE.MathUtils.damp(
+          this.speedGradePass.uniforms.uBoost.value,
+          boostNorm,
+          7,
+          dt
+        );
+      }
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.055) {
@@ -2268,6 +3035,7 @@ export class RacingEngine {
     if (e.code === 'KeyA' || e.code === 'ArrowLeft') this.held.left = true;
     if (e.code === 'KeyD' || e.code === 'ArrowRight') this.held.right = true;
     if (e.code === 'KeyQ') this.held.wheelie = true;
+    if (e.code === 'KeyF' || e.code === 'KeyZ') this.held.descend = true;
     if (e.code === 'KeyE' && !e.repeat) {
       this.triggerHorn();
     }
@@ -2291,7 +3059,8 @@ export class RacingEngine {
       }
     }
     if (e.code === 'KeyR' && !e.repeat && (this.phase === 'racing' || this.phase === 'paused' || this.phase === 'finished')) {
-      this.startRace();
+      if (this.freeRoam) this.startFreeRoam();
+      else this.startRace();
     }
   };
 
@@ -2301,6 +3070,7 @@ export class RacingEngine {
     if (e.code === 'KeyA' || e.code === 'ArrowLeft') this.held.left = false;
     if (e.code === 'KeyD' || e.code === 'ArrowRight') this.held.right = false;
     if (e.code === 'KeyQ') this.held.wheelie = false;
+    if (e.code === 'KeyF' || e.code === 'KeyZ') this.held.descend = false;
     if (e.code === 'KeyB') this.held.turbo = false;
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'Space') {
       this.held.nitro = false;
@@ -2315,6 +3085,7 @@ export class RacingEngine {
     this.held.nitro = false;
     this.held.turbo = false;
     this.held.wheelie = false;
+    this.held.descend = false;
   };
 
   private handleResize = () => {
@@ -2324,6 +3095,12 @@ export class RacingEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    if (this.composer) {
+      this.composer.setSize(width, height);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.floor(width / 2), Math.floor(height / 2));
+    }
   };
 
   private bindEvents() {
@@ -2344,6 +3121,7 @@ export class RacingEngine {
     this.audio.dispose();
     this.track?.dispose();
     this.shadowTexture.dispose();
+    this.composer?.dispose();
     this.renderer.dispose();
   }
 }

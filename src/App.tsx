@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Aperture,
+  Bike,
   Camera,
+  Car,
   ChevronDown,
   ChevronUp,
   Cloud,
   CloudRain,
+  Coins,
   Compass,
   Download,
   Film,
@@ -21,9 +24,9 @@ import {
   Sun,
   Timer,
   Trophy,
+  Truck,
   Volume2,
   VolumeX,
-  Wind,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,6 +34,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BIKE_FLEET,
   CITY_BY_ID,
+  COIN_MISSIONS,
   CURATED_STAGES,
   DEFAULT_LIVERIES,
   TOUR_CHAMPIONSHIP,
@@ -62,6 +66,35 @@ import {
 
 const RECORDS_STORAGE_KEY = 'himalaya-apex-records-v1';
 const GARAGE_STORAGE_KEY = 'himalaya-apex-garage-v1';
+const COINS_STORAGE_KEY = 'himalaya_apex_coins_v1';
+
+interface CoinProgressState {
+  totalCoins: number;
+  claimedMissionLevel: number;
+}
+
+function loadCoinProgress(): CoinProgressState {
+  try {
+    const raw = localStorage.getItem(COINS_STORAGE_KEY);
+    if (!raw) return { totalCoins: 0, claimedMissionLevel: 0 };
+    const parsed = JSON.parse(raw) as Partial<CoinProgressState>;
+    return {
+      totalCoins: typeof parsed.totalCoins === 'number' ? parsed.totalCoins : 0,
+      claimedMissionLevel:
+        typeof parsed.claimedMissionLevel === 'number' ? parsed.claimedMissionLevel : 0,
+    };
+  } catch {
+    return { totalCoins: 0, claimedMissionLevel: 0 };
+  }
+}
+
+function saveCoinProgress(state: CoinProgressState) {
+  try {
+    localStorage.setItem(COINS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadRecords(): Record<string, StageRecord> {
   try {
@@ -161,14 +194,24 @@ const PHOTO_FILTERS: Array<{ id: PhotoFilter; label: string; css: string }> = [
   { id: 'mono', label: 'Monochrome', css: 'grayscale(1) contrast(1.22)' },
 ];
 
+type FleetFilter = 'all' | 'bike' | 'car' | 'heavy';
+
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RacingEngine | null>(null);
   const recordedFinishRef = useRef<string | null>(null);
+  const prevRaceCoinsRef = useRef<number>(0);
 
   const dailyChallenge = useMemo(() => getDailyChallenge(), []);
 
   const [selectedBike, setSelectedBike] = useState<BikeSpec>(BIKE_FLEET[0]);
+  const [fleetFilter, setFleetFilter] = useState<FleetFilter>('all');
+  const [coinProgress, setCoinProgress] = useState<CoinProgressState>(loadCoinProgress);
+  const [missionToast, setMissionToast] = useState<{
+    level: number;
+    title: string;
+    rewardCr: number;
+  } | null>(null);
   const [currentStage, setCurrentStage] = useState<RaceStage>(CURATED_STAGES[0]);
   const [activeRouteMetrics, setActiveRouteMetrics] = useState<RouteMetrics | null>(null);
   const [weatherOverride, setWeatherOverride] = useState<WeatherOverride>('live');
@@ -247,7 +290,65 @@ export default function App() {
     turboActive: false,
     slowMo: false,
     challengeName: null,
+    raceCoins: 0,
+    coinCombo: 0,
+    vehicleClass: 'bike',
+    regionTitle: 'Kathmandu Heritage Valley',
+    heritageLabel: 'Boudha Stupa & Nyatapola Pagoda',
+    floraLabel: 'Rhododendron · Deodar · Bamboo',
+    faunaLabel: 'Spotted Deer · Monal · Red Panda',
   });
+
+  // Track real-time coin collection and award Subway Surfers-style mission level-up rewards
+  useEffect(() => {
+    const prev = prevRaceCoinsRef.current;
+    const curr = hud.raceCoins;
+    if (curr < prev) {
+      prevRaceCoinsRef.current = curr;
+      return;
+    }
+    if (curr > prev) {
+      const gained = curr - prev;
+      prevRaceCoinsRef.current = curr;
+      setCoinProgress((state) => {
+        const nextTotal = state.totalCoins + gained;
+        let nextClaimed = state.claimedMissionLevel;
+        let newlyClaimed: { level: number; title: string; rewardCr: number } | null = null;
+        let rewardSum = 0;
+        for (const m of COIN_MISSIONS) {
+          if (m.level > nextClaimed && nextTotal >= m.targetCoins) {
+            nextClaimed = m.level;
+            rewardSum += m.rewardCr;
+            newlyClaimed = { level: m.level, title: m.title, rewardCr: rewardSum };
+          }
+        }
+        const updated: CoinProgressState = {
+          totalCoins: nextTotal,
+          claimedMissionLevel: nextClaimed,
+        };
+        saveCoinProgress(updated);
+        if (newlyClaimed) {
+          const toastData = newlyClaimed;
+          window.setTimeout(() => {
+            setGarage((g) => {
+              const nextGarage: PlayerGarageState = { ...g, credits: g.credits + toastData.rewardCr };
+              saveGarage(nextGarage);
+              return nextGarage;
+            });
+            engineRef.current?.playMissionComplete();
+            setMissionToast(toastData);
+          }, 0);
+        }
+        return updated;
+      });
+    }
+  }, [hud.raceCoins]);
+
+  useEffect(() => {
+    if (!missionToast) return;
+    const id = window.setTimeout(() => setMissionToast(null), 3800);
+    return () => window.clearTimeout(id);
+  }, [missionToast]);
 
   // Subscribe to Firebase Auth state for Cloud Sync & Leaderboards
   useEffect(() => {
@@ -715,7 +816,7 @@ export default function App() {
     const stats = [
       { label: 'RACE TIME', value: formatTime(hud.raceTimeSec) },
       { label: 'TOP SPEED', value: `${hud.topSpeedReached} km/h` },
-      { label: 'OVERTAKES', value: String(hud.overtakes) },
+      { label: 'COINS', value: `${hud.raceCoins}` },
       { label: 'CREDITS', value: `+${hud.creditsEarned + dailyBonusAwarded} CR` },
     ];
     stats.forEach((st, i) => {
@@ -821,8 +922,43 @@ export default function App() {
     return { d, dotX, dotY, w, h };
   }, [elevProfile, originCity, destCity, hud.progressPct]);
 
+  const activeMission = useMemo(() => {
+    const next = COIN_MISSIONS.find((m) => m.level > coinProgress.claimedMissionLevel);
+    if (next) return { ...next, completedAll: false };
+    const last = COIN_MISSIONS[COIN_MISSIONS.length - 1];
+    return { ...last, completedAll: true };
+  }, [coinProgress.claimedMissionLevel]);
+
+  const missionProgressPct = Math.min(
+    100,
+    Math.round((coinProgress.totalCoins / Math.max(1, activeMission.targetCoins)) * 100)
+  );
+
+  const filteredFleet = useMemo(() => {
+    if (fleetFilter === 'all') return BIKE_FLEET;
+    if (fleetFilter === 'bike') {
+      return BIKE_FLEET.filter((v) => (v.vehicleClass ?? 'bike') === 'bike');
+    }
+    if (fleetFilter === 'car') {
+      return BIKE_FLEET.filter((v) => v.vehicleClass === 'car');
+    }
+    return BIKE_FLEET.filter((v) => v.vehicleClass === 'suv' || v.vehicleClass === 'truck');
+  }, [fleetFilter]);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#101318]">
+      {/* Non-blocking Mission Level-Up Reward Toast */}
+      {missionToast && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-sm border border-[#f0b43b] bg-[#1b150b]/95 px-5 py-2.5 text-center shadow-[0_8px_32px_rgba(240,180,59,0.35)]">
+          <div className="flex items-center justify-center gap-1.5 text-[10px] font-black uppercase tracking-[0.2em] text-[#ffd466]">
+            <Coins className="h-3.5 w-3.5" />
+            Mission Level {missionToast.level} Cleared
+          </div>
+          <div className="font-display text-lg font-black italic tracking-wide text-white">
+            {missionToast.title} · +{missionToast.rewardCr.toLocaleString()} CR
+          </div>
+        </div>
+      )}
       {/* Demo Key Quota Banner (Case A) */}
       {quotaExceeded && (
         <div className="sticky top-0 z-50 border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs text-amber-900 shadow-sm md:text-sm">
@@ -947,59 +1083,88 @@ export default function App() {
       {/* ============================ TITLE SCREEN ============================ */}
       {hud.phase === 'title' && !mapOpen && !tourOpen && !cloudOpen && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-5 sm:p-8">
-          {/* Top Row: Stenciled Motorsport Lockup & Stage Telemetry */}
+          {/* Top-to-bottom subtle edge scrim for crisp typographic legibility without blocking 3D center */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-44 bg-gradient-to-b from-[#070a10]/80 via-[#070a10]/30 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-60 bg-gradient-to-t from-[#070a10]/90 via-[#070a10]/45 to-transparent" />
+
+          {/* Top Row: Sleek Broadcast Title & Unboxed Stage Readout */}
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="max-w-md">
-              <div className="inline-block border-l-4 border-[#a92d22] pl-3.5">
-                <div className="text-[10px] font-bold uppercase tracking-[0.26em] text-[#d49428]">
-                  Nepal Highway Rally · 24 Cities · 6 Bikes
-                </div>
-                <h1 className="mt-0.5 text-3xl font-black tracking-[0.06em] text-[#f2f4f7] drop-shadow-[0_3px_10px_rgba(0,0,0,0.7)] sm:text-5xl">
-                  HIMALAYA APEX
-                </h1>
-                <div className="mt-1 flex items-center gap-2 text-[11px] font-semibold tracking-wide text-[#c8cfd9]">
-                  <span>24-City Tour</span>
-                  <span className="text-[#5e6775]">/</span>
-                  <span>Ghost Splits</span>
-                  <span className="text-[#5e6775]">/</span>
-                  <span>Cockpit View</span>
-                </div>
+            <div className="max-w-lg">
+              <div className="text-[11px] font-semibold tracking-[0.2em] text-[#f0b43b] drop-shadow">
+                Nepal Highway Rally · 24 Cities · {BIKE_FLEET.length} Vehicles
+              </div>
+              <h1 className="font-display mt-0.5 text-5xl font-black italic leading-[0.9] tracking-[0.02em] text-white drop-shadow-[0_6px_22px_rgba(0,0,0,0.8)] sm:text-7xl">
+                HIMALAYA <span className="text-[#e6392e]">APEX</span>
+              </h1>
+              <div className="mt-2 h-[3px] w-28 -skew-x-12 bg-gradient-to-r from-[#e6392e] via-[#f0b43b] to-transparent" />
+              <div className="mt-2 flex items-center gap-2 text-xs font-medium text-[#d8e0eb]/90">
+                <span>Bikes, Cars &amp; Trucks</span>
+                <span className="text-white/35">·</span>
+                <span>Coin Missions</span>
+                <span className="text-white/35">·</span>
+                <span>Live Weather</span>
               </div>
             </div>
 
-            {/* Active Stage & Credits Chip (hidden when garage drawer is open) */}
             {!garageOpen && (
-              <div className="pointer-events-auto flex flex-col items-end gap-2">
-                <div className="rounded border border-[#3a424f] bg-[#12161d]/92 px-3.5 py-2.5 text-right shadow-xl">
-                  <div className="flex items-center justify-end gap-2 text-[10px] font-bold uppercase tracking-[0.14em] text-[#d49428]">
-                    <span>Active Stage</span>
-                    <span className="text-[#4a5260]">·</span>
-                    <span className="tabular-nums text-[#e5be6b]">
-                      {garage.credits.toLocaleString()} CR
+              <div className="pointer-events-auto flex items-start gap-3">
+                <div className="text-right">
+                  <div className="flex items-center justify-end gap-2.5 font-mono-num text-xs font-bold">
+                    <span className="flex items-center gap-1 text-[#ffd466]">
+                      <Coins className="h-3.5 w-3.5" />
+                      {coinProgress.totalCoins.toLocaleString()}
+                      <span className="text-[10px] font-semibold text-white/60">
+                        /{activeMission.targetCoins}
+                      </span>
                     </span>
+                    <span className="text-white/25">|</span>
+                    <span className="text-[#f0b43b]">{garage.credits.toLocaleString()} CR</span>
                   </div>
-                  <div className="mt-0.5 text-sm font-black text-[#f0f2f5]">
+                  <div className="mt-1 ml-auto flex w-44 flex-col items-end">
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/15">
+                      <div
+                        className="h-full bg-gradient-to-r from-[#f0b43b] to-[#ffe17d] transition-all duration-300"
+                        style={{ width: `${missionProgressPct}%` }}
+                      />
+                    </div>
+                    <div className="mt-0.5 text-[9px] font-bold tracking-[0.12em] text-[#f4c661]/90 uppercase">
+                      {activeMission.completedAll
+                        ? 'All Coin Missions Done'
+                        : `Lv.${activeMission.level} ${activeMission.title} · +${activeMission.rewardCr} CR`}
+                    </div>
+                  </div>
+                  <div className="font-display mt-0.5 text-2xl font-extrabold italic leading-tight tracking-wide text-white drop-shadow">
                     {originCity?.name} → {destCity?.name}
                   </div>
-                  <div className="mt-0.5 flex items-center justify-end gap-2 text-[11px] tabular-nums text-[#b5becb]">
+                  <div className="mt-0.5 flex items-center justify-end gap-2 text-[11px] tabular-nums text-[#cfd8e6]">
                     <span>{currentStage.approxDistanceKm} km</span>
-                    <span>·</span>
-                    <span className="uppercase text-[#9cc2d6]">{weatherOverride}</span>
+                    <span className="text-white/35">·</span>
+                    <span className="capitalize text-[#9fd0f5]">{weatherOverride}</span>
                     {activeWeather && (
                       <>
-                        <span>·</span>
-                        <span className="font-semibold text-[#e5be6b]">
+                        <span className="text-white/35">·</span>
+                        <span className="font-semibold text-white">
                           {Math.round(activeWeather.temperatureC)}°C
                         </span>
                       </>
                     )}
                   </div>
+                  {hud.heritageLabel && (
+                    <div className="mt-1 text-[10px] font-bold tracking-[0.06em] text-[#f0c975]/95">
+                      {hud.heritageLabel}
+                    </div>
+                  )}
+                  {(hud.floraLabel || hud.faunaLabel) && (
+                    <div className="mt-0.5 text-[10px] text-[#aebbd0]">
+                      {[hud.floraLabel, hud.faunaLabel].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={handleToggleMute}
                   aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                  className="flex h-9 w-9 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/92 text-[#c8cfd9] transition hover:border-[#d49428] hover:text-[#e5be6b]"
+                  className="flex h-10 w-10 items-center justify-center rounded-sm border border-white/20 bg-[#0a0e15]/80 text-[#dce3ee] transition hover:border-[#f0b43b] hover:text-[#f0b43b]"
                 >
                   {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                 </button>
@@ -1007,55 +1172,107 @@ export default function App() {
             )}
           </div>
 
-          {/* Bottom-center Compact Title Action Bar & 6-Bike Selector */}
+          {/* Bottom Dock: Class Filter Tabs + Slim Multi-Vehicle Lineup + Primary Race Now Trigger */}
           {!garageOpen && (
-            <div className="pointer-events-auto mx-auto flex w-full max-w-5xl flex-col items-center gap-3">
-              {/* 6-Machine Scrollable Selector */}
-              <div className="apex-scroll flex max-w-full gap-1.5 overflow-x-auto pb-1">
-                {BIKE_FLEET.map((bike) => {
+            <div className="pointer-events-auto mx-auto flex w-full max-w-6xl flex-col items-center gap-2.5">
+              {/* Vehicle Class Filter Row */}
+              <div className="flex flex-wrap items-center justify-center gap-1 rounded-sm border border-white/12 bg-[#090d14]/82 p-1">
+                {([
+                  { id: 'all', label: `All (${BIKE_FLEET.length})`, Icon: Trophy },
+                  { id: 'bike', label: 'Bikes (6)', Icon: Bike },
+                  { id: 'car', label: 'Cars (2)', Icon: Car },
+                  { id: 'heavy', label: 'SUV & Truck (2)', Icon: Truck },
+                ] as const).map(({ id, label, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setFleetFilter(id)}
+                    className={`flex items-center gap-1.5 rounded-[2px] px-3 py-1 text-[11px] font-bold transition whitespace-nowrap shrink-0 ${
+                      fleetFilter === id
+                        ? 'bg-[#e6392e] text-white'
+                        : 'text-[#b5c0d0] hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* 10-Machine Multi-Class Selector Strip */}
+              <div className="apex-scroll flex max-w-full gap-2 overflow-x-auto pb-1">
+                {filteredFleet.map((bike) => {
                   const active = selectedBike.id === bike.id;
                   const bikeLiv = garage.liveries[bike.id] ?? DEFAULT_LIVERIES[bike.id];
                   const bikeUpg = garage.upgrades[bike.id] ?? { engine: 0, handling: 0, nitro: 0 };
+                  const topSpd = bike.topSpeedKmh + bikeUpg.engine * 8;
+                  const spdPct = Math.min(100, Math.round(((topSpd - 160) / 195) * 100));
+                  const vc = bike.vehicleClass ?? 'bike';
                   return (
                     <button
                       key={bike.id}
                       type="button"
                       onClick={() => handleSelectBike(bike)}
-                      className={`flex shrink-0 items-center gap-2 rounded border px-2.5 py-2 text-left transition ${
+                      className={`group flex w-44 shrink-0 flex-col gap-1 rounded-sm border px-3 py-2 text-left transition whitespace-nowrap ${
                         active
-                          ? 'border-[#d49428] bg-[#181d26]/95 shadow-lg'
-                          : 'border-[#333b47] bg-[#12161d]/88 hover:border-[#5b6678]'
+                          ? 'border-[#e6392e] bg-[#141922]/94 shadow-[0_6px_22px_rgba(230,57,46,0.28)]'
+                          : 'border-white/12 bg-[#0a0e15]/78 hover:border-white/35'
                       }`}
                     >
-                      <span
-                        className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/35"
-                        style={{ backgroundColor: bikeLiv.primaryColor }}
-                      />
-                      <div>
-                        <div className="text-xs font-extrabold text-[#f0f2f5]">{bike.name}</div>
-                        <div className="text-[9px] tabular-nums text-[#8e98a8]">
-                          {bike.badge} · {bike.topSpeedKmh + bikeUpg.engine * 8} km/h
-                        </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-[1px]"
+                            style={{ backgroundColor: bikeLiv.primaryColor }}
+                          />
+                          <span className="font-display truncate text-base font-extrabold italic tracking-wide text-white">
+                            {bike.name}
+                          </span>
+                        </span>
+                        <span className="font-mono-num shrink-0 text-[10px] font-bold text-[#f0b43b]">
+                          {topSpd}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-[#9faab9]">
+                        <span className="flex items-center gap-1">
+                          {vc === 'car' ? (
+                            <Car className="h-3 w-3 text-[#7ec3ff]" />
+                          ) : vc === 'suv' || vc === 'truck' ? (
+                            <Truck className="h-3 w-3 text-[#f0b43b]" />
+                          ) : (
+                            <Bike className="h-3 w-3 text-[#e0e6f0]" />
+                          )}
+                          {bike.badge}
+                        </span>
+                        <span>km/h</span>
+                      </div>
+                      <div className="mt-0.5 h-[3px] w-full overflow-hidden rounded-full bg-white/12">
+                        <div
+                          className={`h-full transition-all ${active ? 'bg-[#e6392e]' : 'bg-white/45'}`}
+                          style={{ width: `${Math.max(22, spdPct)}%` }}
+                        />
                       </div>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Primary CTAs */}
-              <div className="flex flex-wrap items-center justify-center gap-2">
+              {/* Action Row */}
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={handleStartRace}
-                  className="flex items-center gap-2 rounded border border-[#c98b24]/60 bg-[#a92d22] px-7 py-3 text-xs font-black uppercase tracking-[0.12em] text-white shadow-xl transition hover:bg-[#bf3529]"
+                  className="font-display flex -skew-x-6 items-center gap-2 rounded-sm bg-[#e6392e] px-9 py-2.5 text-xl font-black italic tracking-[0.06em] text-white shadow-[0_8px_28px_rgba(230,57,46,0.45)] transition hover:bg-[#f2473c] active:scale-95 whitespace-nowrap shrink-0"
                 >
-                  <Play className="h-4 w-4 fill-current" />
-                  Start Race
+                  <span className="flex skew-x-6 items-center gap-2">
+                    <Play className="h-4 w-4 fill-current" />
+                    RACE NOW
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setTourOpen(true)}
-                  className="flex items-center gap-2 rounded border border-[#c98b24]/70 bg-[#241d12]/95 px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#e5be6b] shadow-lg transition hover:bg-[#322717]"
+                  className="flex items-center gap-2 rounded-sm border border-[#f0b43b]/45 bg-[#0e131b]/88 px-4 py-2.5 text-xs font-bold tracking-wide text-[#f4c661] transition hover:border-[#f0b43b] hover:bg-[#1e1a12] whitespace-nowrap shrink-0"
                 >
                   <Trophy className="h-4 w-4" />
                   Tour &amp; Daily
@@ -1063,7 +1280,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setGarageOpen(true)}
-                  className="flex items-center gap-2 rounded border border-[#4f5968] bg-[#181d26]/95 px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#f0f2f5] shadow-lg transition hover:border-[#d49428] hover:text-[#e5be6b]"
+                  className="flex items-center gap-2 rounded-sm border border-white/18 bg-[#0e131b]/88 px-4 py-2.5 text-xs font-bold tracking-wide text-white transition hover:border-white/50 whitespace-nowrap shrink-0"
                 >
                   <Paintbrush className="h-4 w-4" />
                   Garage
@@ -1071,7 +1288,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleOpenMap}
-                  className="flex items-center gap-2 rounded border border-[#4f5968] bg-[#12161d]/94 px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#d4d9e2] shadow-lg transition hover:border-[#d49428] hover:text-[#e5be6b]"
+                  className="flex items-center gap-2 rounded-sm border border-white/18 bg-[#0e131b]/88 px-4 py-2.5 text-xs font-bold tracking-wide text-[#d4dde9] transition hover:border-[#f0b43b] hover:text-[#f4c661] whitespace-nowrap shrink-0"
                 >
                   <MapIcon className="h-4 w-4" />
                   Nepal Atlas
@@ -1079,76 +1296,68 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleOpenCloud}
-                  className="flex items-center gap-2 rounded border border-[#466a8f] bg-[#131d29]/95 px-4 py-3 text-xs font-bold uppercase tracking-wider text-[#a8d2ff] shadow-lg transition hover:border-[#73b8ff] hover:text-white"
+                  className="flex items-center gap-2 rounded-sm border border-[#4a7aad]/50 bg-[#0d1622]/88 px-4 py-2.5 text-xs font-bold tracking-wide text-[#a9d4ff] transition hover:border-[#78bfff] hover:text-white whitespace-nowrap shrink-0"
                 >
                   <Cloud className="h-4 w-4" />
                   Cloud Hub
-                  {cloudUser && (
-                    <span className="h-2 w-2 rounded-full bg-[#6fe09a]" title="Signed in" />
-                  )}
                 </button>
+
+                {/* AI Pace Segmented Switch */}
+                <div className="ml-1 flex items-center gap-0.5 rounded-sm border border-white/12 bg-[#0a0e15]/85 p-0.5">
+                  {AI_DIFFICULTIES.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => handleSelectDifficulty(d.id)}
+                      className={`rounded-[2px] px-2.5 py-1.5 text-[11px] font-bold transition whitespace-nowrap ${
+                        aiDifficulty === d.id
+                          ? 'bg-white/14 text-[#f0b43b]'
+                          : 'text-[#8e9ab0] hover:text-white'
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {/* AI Difficulty Selector */}
-              <div className="flex items-center gap-1 rounded border border-[#333b47] bg-[#12161d]/92 p-0.5">
-                <span className="px-2 text-[9px] font-bold uppercase tracking-wider text-[#8e98a8]">
-                  AI Pace
-                </span>
-                {AI_DIFFICULTIES.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => handleSelectDifficulty(d.id)}
-                    className={`rounded-sm px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition ${
-                      aiDifficulty === d.id
-                        ? 'bg-[#2a313c] text-[#e5be6b]'
-                        : 'text-[#848f9f] hover:text-[#f0f2f5]'
-                    }`}
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-
-              <p className="text-[11px] font-medium tracking-wide text-[#c8cfd9]/90 drop-shadow">
-                WASD Steer/Gas · Shift Nitro · B Turbo · T Slow-Mo · Q Wheelie · E Horn · C Cam · M Map
+              <p className="text-[11px] font-medium text-white/65">
+                WASD Drive · Shift Nitro · B Turbo · T Slow-Mo · Q Wheelie · E Horn · C Cam · M Map
               </p>
             </div>
           )}
         </div>
       )}
 
-      {/* ============================ ACTIVE RACE HUD ============================ */}
+      {/* ============================ ACTIVE RACE HUD (MOTOGP / ASPHALT) ============================ */}
       {hud.phase !== 'title' && hud.phase !== 'replay' && !hud.photoMode && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
           {/* Top Perimeter Row */}
           {!hudHidden && (
             <div className="flex items-start justify-between gap-3">
-              {/* Top-Left: Position, Lap/Sprint, Live Weather, Ghost Split */}
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-3 rounded border border-[#3a424f] bg-[#12161d]/90 px-3.5 py-2 shadow-lg">
-                  <div className="border-r border-[#2d3542] pr-3">
-                    <div className="text-[9px] font-bold uppercase tracking-wider text-[#8e98a8]">
-                      POS
-                    </div>
-                    <div className="text-2xl font-black leading-none tabular-nums text-[#e5be6b]">
+              {/* Top-Left: Broadcast Position Tower + Unboxed Telemetry Line */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-3.5 rounded-sm border border-white/12 bg-[#090d14]/84 px-4 py-2 shadow-xl">
+                  <div className="flex items-baseline gap-0.5 border-r border-white/15 pr-3.5">
+                    <span className="font-display text-lg font-bold italic text-[#f0b43b]">P</span>
+                    <span className="font-display text-4xl font-black italic leading-none tabular-nums text-white">
                       {hud.position}
-                      <span className="text-xs font-semibold text-[#7d8796]">
-                        /{hud.totalRacers}
-                      </span>
-                    </div>
+                    </span>
+                    <span className="font-mono-num text-xs font-semibold text-white/45">
+                      /{hud.totalRacers}
+                    </span>
                   </div>
-                  <div className="border-r border-[#2d3542] pr-3">
-                    <div className="text-[9px] font-bold uppercase tracking-wider text-[#8e98a8]">
-                      {isSprint ? 'MODE' : 'LAP'}
+                  <div className="border-r border-white/15 pr-3.5">
+                    <div className="text-[9px] font-bold tracking-[0.14em] text-white/50">
+                      {isSprint ? 'PROGRESS' : 'LAP'}
                     </div>
-                    <div className="text-lg font-black leading-none tabular-nums text-[#f0f2f5]">
+                    <div className="font-display text-2xl font-black italic leading-none tabular-nums text-white">
                       {isSprint ? (
-                        'SPRINT'
+                        `${Math.round(hud.progressPct)}%`
                       ) : (
                         <>
                           {hud.lap}
-                          <span className="text-xs font-semibold text-[#7d8796]">
+                          <span className="text-sm font-semibold text-white/45">
                             /{hud.totalLaps}
                           </span>
                         </>
@@ -1156,30 +1365,46 @@ export default function App() {
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-[#eceff4]">
+                    <div className="font-display text-base font-extrabold italic tracking-wide text-white leading-tight">
                       {originCity?.name} → {destCity?.name}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[10px] tabular-nums text-[#a6b0bf]">
+                    <div className="mt-0.5 flex items-center gap-2 text-[11px] tabular-nums text-[#b8c4d4]">
+                      <span>{hud.sectorName}</span>
+                      <span className="text-white/25">·</span>
                       <span className="flex items-center gap-1">
                         {activeWeather?.conditionGroup === 'rain' || hud.wetness > 0.4 ? (
-                          <CloudRain className="h-3 w-3 text-[#7eb2c9]" />
+                          <CloudRain className="h-3 w-3 text-[#7eb8e0]" />
                         ) : (
-                          <Sun className="h-3 w-3 text-[#d49428]" />
+                          <Sun className="h-3 w-3 text-[#f0b43b]" />
                         )}
-                        {hud.sectorName}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <Wind className="h-3 w-3 text-[#8bb3ad]" />
-                        {activeWeather ? `${Math.round(activeWeather.windSpeedKmh)} km/h` : '—'}
+                        {activeWeather ? `${Math.round(activeWeather.windSpeedKmh)} km/h` : 'Live'}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Live G-Force & Elevation Climb Pulsing Telemetry Indicators */}
+                {/* Live G-Force, Elevation Climb, Coin Mission & Ghost Delta Strip */}
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 rounded-sm border border-[#d49428]/70 bg-[#1e160a]/92 px-2 py-0.5 font-mono-num text-[11px] font-bold text-[#ffd466]">
+                    <Coins className="h-3 w-3 text-[#ffbe2e]" />
+                    <span>+{hud.raceCoins}</span>
+                    {hud.coinCombo >= 2 && (
+                      <span className="text-[10px] text-[#fff0a6]">×{hud.coinCombo}</span>
+                    )}
+                    <span className="text-white/30">|</span>
+                    <span className="text-[10px] text-[#e8c678]">
+                      Lv.{activeMission.level} {coinProgress.totalCoins}/{activeMission.targetCoins}
+                    </span>
+                    <span className="hidden h-1 w-10 overflow-hidden rounded-full bg-white/15 sm:inline-block">
+                      <span
+                        className="block h-full bg-[#ffd466] transition-all duration-150"
+                        style={{ width: `${missionProgressPct}%` }}
+                      />
+                    </span>
+                  </div>
+
                   <div
-                    className={`hud-metric-transition flex items-center gap-1.5 rounded-sm border px-2 py-1 text-[10px] font-bold tabular-nums ${elevCardStyle}`}
+                    className={`hud-metric-transition flex items-center gap-1.5 rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${elevCardStyle}`}
                   >
                     <Mountain className="h-3 w-3" />
                     <span>{hud.currentElevationM.toLocaleString()}m</span>
@@ -1189,28 +1414,27 @@ export default function App() {
                   </div>
 
                   <div
-                    className={`hud-metric-transition flex items-center gap-1.5 rounded-sm border px-2 py-1 text-[10px] font-bold tabular-nums ${gCardStyle}`}
+                    className={`hud-metric-transition flex items-center gap-1 rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${gCardStyle}`}
                   >
-                    <span>G</span>
                     <span>{gMag.toFixed(2)}G</span>
                   </div>
 
                   {hud.splitDeltaSec !== null && (
                     <div
-                      className={`rounded-sm border px-2 py-1 text-[10px] font-bold tabular-nums ${
+                      className={`rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${
                         hud.splitDeltaSec <= 0
-                          ? 'border-[#3d634a] bg-[#16291d]/92 text-[#8fd1a6]'
-                          : 'border-[#75322c] bg-[#2e1715]/92 text-[#f09e97]'
+                          ? 'border-[#3d7a52] bg-[#0f2416]/90 text-[#89e2a6]'
+                          : 'border-[#96362e] bg-[#2a1210]/90 text-[#ff9f96]'
                       }`}
                     >
-                      {hud.challengeName ? `VS ${hud.challengeName.toUpperCase()}` : 'GHOST'}{' '}
+                      {hud.challengeName ? `VS ${hud.challengeName}` : 'Ghost'}{' '}
                       {hud.splitDeltaSec <= 0 ? '' : '+'}
                       {hud.splitDeltaSec.toFixed(2)}s
                     </div>
                   )}
                 </div>
 
-                {/* Live Riding Condition Alerts */}
+                {/* Live Condition Alerts */}
                 {(hud.yakAhead ||
                   hud.drafting ||
                   hud.drifting ||
@@ -1220,38 +1444,38 @@ export default function App() {
                   Math.abs(hud.crosswindPush) > 0.35) && (
                   <div className="flex flex-wrap gap-1.5">
                     {hud.yakAhead && (
-                      <span className="animate-climb-pulse flex items-center gap-1 rounded-sm border border-[#c98b24] bg-[#2e1e0f]/95 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[#f7d27a]">
+                      <span className="animate-climb-pulse flex items-center gap-1 rounded-sm border border-[#e09d2c] bg-[#2b1d0b]/95 px-2 py-0.5 text-[10px] font-extrabold text-[#ffd77a]">
                         <AlertTriangle className="h-3 w-3" />
                         Yak on Pass
                       </span>
                     )}
                     {hud.airborne && (
-                      <span className="rounded-sm border border-[#c98b24] bg-[#291e0f]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#f0ce84]">
+                      <span className="rounded-sm border border-[#e09d2c]/80 bg-[#261a0a]/95 px-2 py-0.5 text-[10px] font-bold text-[#ffd27a]">
                         Airborne
                       </span>
                     )}
                     {hud.drifting && (
-                      <span className="rounded-sm border border-[#b95e26] bg-[#2b180e]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#f2b88a]">
+                      <span className="rounded-sm border border-[#e6622e]/80 bg-[#2b160c]/95 px-2 py-0.5 text-[10px] font-bold text-[#ffc096]">
                         Drift +Nitro
                       </span>
                     )}
                     {hud.horning && (
-                      <span className="rounded-sm border border-[#d49428] bg-[#261f12]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#f4d88c]">
+                      <span className="rounded-sm border border-[#f0b43b]/80 bg-[#261f10]/95 px-2 py-0.5 text-[10px] font-bold text-[#ffe29a]">
                         Horn
                       </span>
                     )}
                     {hud.drafting && (
-                      <span className="rounded-sm border border-[#4e7e99] bg-[#142530]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#a9d4eb]">
+                      <span className="rounded-sm border border-[#4ea4de]/80 bg-[#102434]/95 px-2 py-0.5 text-[10px] font-bold text-[#a8dcff]">
                         Slipstream
                       </span>
                     )}
                     {hud.wetness > 0.3 && (
-                      <span className="rounded-sm border border-[#496782] bg-[#14202b]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#b0cce3]">
-                        Wet Asphalt
+                      <span className="rounded-sm border border-[#567c9e]/80 bg-[#111e2b]/95 px-2 py-0.5 text-[10px] font-bold text-[#b8d8f2]">
+                        Wet Surface
                       </span>
                     )}
                     {Math.abs(hud.crosswindPush) > 0.35 && (
-                      <span className="rounded-sm border border-[#6e5628] bg-[#241c0f]/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#e3be76]">
+                      <span className="rounded-sm border border-[#a88234]/80 bg-[#241b0c]/95 px-2 py-0.5 text-[10px] font-bold text-[#f0ce82]">
                         Crosswind {hud.crosswindPush > 0 ? '→' : '←'}
                       </span>
                     )}
@@ -1259,56 +1483,53 @@ export default function App() {
                 )}
               </div>
 
-              {/* Top-Right: Timer, In-Race Live Elevation Mini-Strip & Quick Actions */}
-              <div className="flex flex-col items-end gap-2">
-                <div className="rounded border border-[#3a424f] bg-[#12161d]/90 px-3.5 py-2 text-right shadow-lg">
-                  <div className="text-[9px] font-bold uppercase tracking-wider text-[#8e98a8]">
-                    Race Time
-                  </div>
-                  <div className="text-xl font-black leading-none tabular-nums text-[#f0f2f5]">
+              {/* Top-Right: Broadcast Chronometer + Compact Quick Strip */}
+              <div className="flex flex-col items-end gap-1.5">
+                <div className="rounded-sm border border-white/12 bg-[#090d14]/84 px-3.5 py-2 text-right shadow-xl">
+                  <div className="font-mono-num text-2xl font-extrabold leading-none text-white">
                     {formatTime(hud.raceTimeSec)}
                   </div>
-                  <svg viewBox={`0 0 ${miniElev.w} ${miniElev.h}`} className="mt-1.5 h-6 w-32">
-                    <path d={miniElev.d} fill="none" stroke="#5b6678" strokeWidth="1.8" />
+                  <svg viewBox={`0 0 ${miniElev.w} ${miniElev.h}`} className="mt-1.5 h-5 w-32">
+                    <path d={miniElev.d} fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.8" />
                     <circle
                       cx={miniElev.dotX}
                       cy={miniElev.dotY}
                       r="3"
-                      fill={steepClimb ? '#b93126' : '#d49428'}
-                      stroke="#f0f2f5"
+                      fill={steepClimb ? '#e6392e' : '#f0b43b'}
+                      stroke="#ffffff"
                       strokeWidth="1"
                     />
                   </svg>
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1.5">
+                <div className="pointer-events-auto flex items-center gap-1">
                   <button
                     type="button"
                     onClick={() => engineRef.current?.cycleCamera()}
                     title="Switch Camera (C)"
-                    className="flex h-8 items-center gap-1 rounded border border-[#3a424f] bg-[#12161d]/90 px-2.5 text-[11px] font-bold text-[#d2d7e0] hover:border-[#d49428]"
+                    className="flex h-8 items-center gap-1 rounded-sm border border-white/14 bg-[#090d14]/86 px-2.5 text-[11px] font-bold text-[#dce3ee] hover:border-[#f0b43b] hover:text-white whitespace-nowrap"
                   >
                     <Camera className="h-3.5 w-3.5" />
-                    <span className="uppercase">{hud.cameraMode}</span>
+                    <span className="capitalize">{hud.cameraMode}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => engineRef.current?.toggleSlowMo()}
                     title="Toggle Slow-Motion (T)"
-                    className={`flex h-8 items-center gap-1 rounded border px-2.5 text-[10px] font-black uppercase tracking-wider transition ${
+                    className={`flex h-8 items-center gap-1 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
                       hud.slowMo
-                        ? 'border-[#66b3ff] bg-[#16304a] text-[#bce0ff]'
-                        : 'border-[#3a424f] bg-[#12161d]/90 text-[#c8d0dc] hover:border-[#66b3ff]'
+                        ? 'border-[#66b3ff] bg-[#142c44] text-[#c2e4ff]'
+                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#66b3ff]'
                     }`}
                   >
                     <Timer className="h-3.5 w-3.5" />
-                    SLO-MO
+                    Slo-Mo
                   </button>
                   <button
                     type="button"
                     onClick={handleOpenPhotoMode}
                     title="Photo Mode"
-                    className="flex h-8 w-8 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-[#d2d7e0] hover:border-[#d49428] hover:text-[#e5be6b]"
+                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b] hover:text-[#f0b43b]"
                   >
                     <Aperture className="h-4 w-4" />
                   </button>
@@ -1316,7 +1537,7 @@ export default function App() {
                     type="button"
                     onClick={handleOpenMap}
                     title="Open Nepal Live Map (M)"
-                    className="flex h-8 w-8 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-[#e5be6b] hover:border-[#d49428]"
+                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#f0b43b] hover:border-[#f0b43b]"
                   >
                     <Compass className="h-4 w-4" />
                   </button>
@@ -1324,7 +1545,7 @@ export default function App() {
                     type="button"
                     onClick={handleToggleMute}
                     title="Toggle Audio"
-                    className="flex h-8 w-8 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-[#d2d7e0] hover:border-[#d49428]"
+                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]"
                   >
                     {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                   </button>
@@ -1332,7 +1553,7 @@ export default function App() {
                     type="button"
                     onClick={() => engineRef.current?.togglePause()}
                     title="Pause (Esc)"
-                    className="flex h-8 w-8 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-[#d2d7e0] hover:border-[#d49428]"
+                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]"
                   >
                     <Pause className="h-4 w-4" />
                   </button>
@@ -1344,29 +1565,29 @@ export default function App() {
           {/* Countdown Center Display */}
           {hud.phase === 'countdown' && (
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="text-8xl font-black tabular-nums text-[#e5be6b] drop-shadow-[0_6px_18px_rgba(0,0,0,0.85)]">
+              <div className="font-display text-[110px] font-black italic tabular-nums text-[#f0b43b] drop-shadow-[0_10px_28px_rgba(0,0,0,0.9)]">
                 {hud.countdownVal > 0 ? hud.countdownVal : 'GO!'}
               </div>
             </div>
           )}
 
-          {/* Bottom Perimeter Row: Minimap + Collapsible Speed/Nitro Dock */}
+          {/* Bottom Perimeter Row: Sleek Minimap + MotoGP Arc Tachometer & Boost Dock */}
           <div className="flex items-end justify-between gap-3">
             {!hudHidden ? (
-              <div className="hidden rounded border border-[#3a424f] bg-[#12161d]/88 p-1.5 shadow-lg sm:block">
+              <div className="hidden rounded-sm border border-white/12 bg-[#090d14]/78 p-1.5 shadow-xl sm:block">
                 <svg viewBox="0 0 128 128" className="h-28 w-28">
                   <path
                     d={hud.minimapPath}
                     fill="none"
-                    stroke="#3b4452"
-                    strokeWidth="6"
+                    stroke="rgba(255,255,255,0.22)"
+                    strokeWidth="6.5"
                     strokeLinejoin="round"
                   />
                   <path
                     d={hud.minimapPath}
                     fill="none"
-                    stroke="#cfd5de"
-                    strokeWidth="1.3"
+                    stroke="rgba(255,255,255,0.8)"
+                    strokeWidth="1.4"
                     strokeDasharray="4 4"
                   />
                   {hud.minimapDots.map((dot, idx) => (
@@ -1374,9 +1595,9 @@ export default function App() {
                       key={idx}
                       cx={dot.x}
                       cy={dot.y}
-                      r={dot.isPlayer ? 5 : 3.5}
+                      r={dot.isPlayer ? 5.2 : 3.6}
                       fill={dot.color}
-                      stroke={dot.isPlayer ? '#e5be6b' : '#0f1217'}
+                      stroke={dot.isPlayer ? '#f0b43b' : '#090d14'}
                       strokeWidth={dot.isPlayer ? 2 : 1}
                     />
                   ))}
@@ -1386,12 +1607,12 @@ export default function App() {
               <div />
             )}
 
-            {/* Collapsible Speedometer / Nitro Cluster */}
-            <div className="pointer-events-auto mx-auto flex flex-col items-center">
+            {/* Collapsible MotoGP Arc Tachometer + Boost Controls */}
+            <div className="pointer-events-auto flex flex-col items-end">
               <button
                 type="button"
                 onClick={() => setHudHidden((h) => !h)}
-                className="mb-1 flex items-center gap-1 rounded-t border border-b-0 border-[#3a424f] bg-[#12161d]/85 px-2.5 py-0.5 text-[10px] font-semibold text-[#b4bcc8] hover:text-[#e5be6b]"
+                className="mb-1 flex items-center gap-1 rounded-t-sm border border-b-0 border-white/12 bg-[#090d14]/80 px-2.5 py-0.5 text-[10px] font-semibold text-white/70 hover:text-[#f0b43b]"
               >
                 {hudHidden ? (
                   <>
@@ -1403,69 +1624,127 @@ export default function App() {
                   </>
                 )}
               </button>
-              {!hudHidden && (
-                <div className="flex items-center gap-4 rounded border border-[#3a424f] bg-[#12161d]/92 px-4 py-2.5 shadow-xl">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-4xl font-black leading-none tabular-nums text-[#f2f4f7]">
-                      {hud.speedKmh}
-                    </span>
-                    <span className="text-[10px] font-bold uppercase text-[#8892a2]">
-                      km/h
-                    </span>
-                  </div>
-                  <div className="flex h-9 w-9 items-center justify-center rounded border border-[#5e4822] bg-[#1b1a16] text-sm font-black tabular-nums text-[#e5be6b]">
-                    G{hud.gear}
-                  </div>
-                  <div className="w-24 sm:w-32">
-                    <div className="mb-1 flex items-center justify-between text-[10px] font-bold">
-                      <span className="flex items-center gap-1 text-[#b8c2d0]">
-                        <Zap className="h-3 w-3 text-[#d49428]" /> NITRO
-                      </span>
-                      <span className="tabular-nums text-[#a2acbb]">{hud.nitroPct}%</span>
+              {!hudHidden && (() => {
+                const maxSpeed = selectedBike.topSpeedKmh + (garage.upgrades[selectedBike.id]?.engine ?? 0) * 8;
+                const rpmFrac = Math.min(1, Math.max(0.08, ((hud.speedKmh % (maxSpeed / 5.5)) / (maxSpeed / 5.5)) * 0.72 + (hud.speedKmh / maxSpeed) * 0.35));
+                const arcLen = 198;
+                const dashOffset = arcLen * (1 - rpmFrac);
+                const rpmColor = rpmFrac > 0.86 ? '#e6392e' : rpmFrac > 0.65 ? '#f0b43b' : '#ffffff';
+                return (
+                  <div className="flex items-center gap-3.5 rounded-sm border border-white/14 bg-[#090d14]/88 px-4 py-2 shadow-2xl">
+                    {/* Custom SVG Arc Tachometer & Speedometer */}
+                    <div className="relative flex h-[78px] w-[124px] items-end justify-center">
+                      <svg viewBox="0 0 140 84" className="absolute inset-0 h-full w-full overflow-visible">
+                        <path
+                          d="M 14 72 A 56 56 0 0 1 126 72"
+                          fill="none"
+                          stroke="rgba(255,255,255,0.14)"
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M 14 72 A 56 56 0 0 1 126 72"
+                          fill="none"
+                          stroke={hud.turboActive ? '#63b6ff' : rpmColor}
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                          strokeDasharray={arcLen}
+                          strokeDashoffset={dashOffset}
+                          style={{ transition: 'stroke-dashoffset 60ms linear, stroke 140ms ease' }}
+                        />
+                      </svg>
+                      <div className="pb-1 text-center">
+                        <div className="font-display text-4xl font-black italic leading-none tabular-nums text-white">
+                          {hud.speedKmh}
+                        </div>
+                        <div className="mt-0.5 text-[9px] font-bold tracking-[0.18em] text-white/55">
+                          KM/H
+                        </div>
+                      </div>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-sm bg-[#252c36]">
-                      <div
-                        className={`h-full transition-all duration-75 ${
-                          hud.boosting && !hud.turboActive ? 'bg-[#e5be6b]' : 'bg-[#a92d22]'
-                        }`}
-                        style={{ width: `${hud.nitroPct}%` }}
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onPointerDown={() => engineRef.current?.setTurboActive(true)}
-                    onPointerUp={() => engineRef.current?.setTurboActive(false)}
-                    onPointerLeave={() => engineRef.current?.setTurboActive(false)}
-                    title="Hold B or Press for Twin-Stage Turbo"
-                    className={`w-24 rounded-sm border px-2 py-1 text-left transition sm:w-28 ${
-                      hud.turboActive
-                        ? 'border-[#66b3ff] bg-[#112a42] shadow-[0_0_12px_rgba(77,166,255,0.45)]'
-                        : hud.turboPct >= 25
-                        ? 'border-[#3a5470] bg-[#121c27] hover:border-[#66b3ff]'
-                        : 'border-[#2b323e] bg-[#141820] opacity-70'
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between text-[9px] font-black">
-                      <span className="flex items-center gap-1 text-[#8ec8ff]">
-                        <Flame className="h-3 w-3" /> TURBO (B)
-                      </span>
-                      <span className="tabular-nums text-[#c7dff7]">{hud.turboPct}%</span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-sm bg-[#1f2936]">
-                      <div
-                        className={`h-full transition-all duration-75 ${
-                          hud.turboActive ? 'bg-[#9dd6ff]' : 'bg-[#3690e8]'
-                        }`}
-                        style={{ width: `${hud.turboPct}%` }}
-                      />
-                    </div>
-                  </button>
-                </div>
-              )}
-            </div>
 
-            <div className="hidden w-28 sm:block" />
+                    {/* Gear Indicator */}
+                    <div className="flex h-12 w-11 flex-col items-center justify-center rounded-sm border border-[#f0b43b]/45 bg-[#1b1710]">
+                      <span className="text-[8px] font-bold tracking-wider text-[#f0b43b]/80">GEAR</span>
+                      <span className="font-display text-2xl font-black italic leading-none tabular-nums text-[#f0b43b]">
+                        {hud.gear}
+                      </span>
+                    </div>
+
+                    {/* Holdable Nitro & Twin-Stage Turbo Stack */}
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          engineRef.current?.setTouchInput('nitro', true);
+                        }}
+                        onPointerUp={() => engineRef.current?.setTouchInput('nitro', false)}
+                        onPointerCancel={() => engineRef.current?.setTouchInput('nitro', false)}
+                        onPointerLeave={() => engineRef.current?.setTouchInput('nitro', false)}
+                        title="Hold Shift or Press for Nitro Surge"
+                        className={`w-28 rounded-sm border px-2.5 py-1 text-left transition sm:w-32 ${
+                          hud.boosting && !hud.turboActive
+                            ? 'border-[#f0b43b] bg-[#2e2210] shadow-[0_0_14px_rgba(240,180,59,0.5)]'
+                            : hud.nitroPct >= 10
+                            ? 'border-white/15 bg-[#141820] hover:border-[#f0b43b]'
+                            : 'border-white/10 bg-[#101319] opacity-60'
+                        }`}
+                      >
+                        <div className="mb-0.5 flex items-center justify-between text-[9px] font-extrabold">
+                          <span className="flex items-center gap-1 text-[#f4c661]">
+                            <Zap className="h-2.5 w-2.5" /> NITRO
+                          </span>
+                          <span className="font-mono-num text-white/85">{hud.nitroPct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-[1px] bg-white/12">
+                          <div
+                            className={`h-full transition-all duration-75 ${
+                              hud.boosting && !hud.turboActive ? 'bg-[#ffd36e]' : 'bg-[#e6392e]'
+                            }`}
+                            style={{ width: `${hud.nitroPct}%` }}
+                          />
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          engineRef.current?.setTurboActive(true);
+                        }}
+                        onPointerUp={() => engineRef.current?.setTurboActive(false)}
+                        onPointerCancel={() => engineRef.current?.setTurboActive(false)}
+                        onPointerLeave={() => engineRef.current?.setTurboActive(false)}
+                        title="Hold B or Press for Twin-Stage Turbo"
+                        className={`w-28 rounded-sm border px-2.5 py-1 text-left transition sm:w-32 ${
+                          hud.turboActive
+                            ? 'border-[#66b3ff] bg-[#102940] shadow-[0_0_14px_rgba(77,166,255,0.5)]'
+                            : hud.turboPct >= 25
+                            ? 'border-[#3a5c7e]/70 bg-[#101822] hover:border-[#66b3ff]'
+                            : 'border-white/10 bg-[#101319] opacity-60'
+                        }`}
+                      >
+                        <div className="mb-0.5 flex items-center justify-between text-[9px] font-extrabold">
+                          <span className="flex items-center gap-1 text-[#8ec8ff]">
+                            <Flame className="h-2.5 w-2.5" /> TURBO (B)
+                          </span>
+                          <span className="font-mono-num text-[#c7dff7]">{hud.turboPct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-[1px] bg-white/12">
+                          <div
+                            className={`h-full transition-all duration-75 ${
+                              hud.turboActive ? 'bg-[#9dd6ff]' : 'bg-[#3690e8]'
+                            }`}
+                            style={{ width: `${hud.turboPct}%` }}
+                          />
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
           {/* Mobile Touch Controls */}
@@ -1474,8 +1753,12 @@ export default function App() {
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onPointerDown={() => engineRef.current?.setTouchInput('left', true)}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setTouchInput('left', true);
+                  }}
                   onPointerUp={() => engineRef.current?.setTouchInput('left', false)}
+                  onPointerCancel={() => engineRef.current?.setTouchInput('left', false)}
                   onPointerLeave={() => engineRef.current?.setTouchInput('left', false)}
                   className="flex h-12 w-12 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-lg font-bold text-white"
                 >
@@ -1483,8 +1766,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => engineRef.current?.setTouchInput('right', true)}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setTouchInput('right', true);
+                  }}
                   onPointerUp={() => engineRef.current?.setTouchInput('right', false)}
+                  onPointerCancel={() => engineRef.current?.setTouchInput('right', false)}
                   onPointerLeave={() => engineRef.current?.setTouchInput('right', false)}
                   className="flex h-12 w-12 items-center justify-center rounded border border-[#3a424f] bg-[#12161d]/90 text-lg font-bold text-white"
                 >
@@ -1501,8 +1788,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => engineRef.current?.setTurboActive(true)}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setTurboActive(true);
+                  }}
                   onPointerUp={() => engineRef.current?.setTurboActive(false)}
+                  onPointerCancel={() => engineRef.current?.setTurboActive(false)}
                   onPointerLeave={() => engineRef.current?.setTurboActive(false)}
                   className="flex h-12 items-center justify-center rounded border border-[#4d9be6] bg-[#142a40] px-2.5 text-[10px] font-black text-[#9dd0ff]"
                 >
@@ -1510,8 +1801,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => engineRef.current?.setTouchInput('nitro', true)}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setTouchInput('nitro', true);
+                  }}
                   onPointerUp={() => engineRef.current?.setTouchInput('nitro', false)}
+                  onPointerCancel={() => engineRef.current?.setTouchInput('nitro', false)}
                   onPointerLeave={() => engineRef.current?.setTouchInput('nitro', false)}
                   className="flex h-12 items-center justify-center rounded border border-[#c98b24] bg-[#291f12] px-3 text-xs font-black text-[#e5be6b]"
                 >
@@ -1519,8 +1814,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onPointerDown={() => engineRef.current?.setTouchInput('throttle', true)}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    engineRef.current?.setTouchInput('throttle', true);
+                  }}
                   onPointerUp={() => engineRef.current?.setTouchInput('throttle', false)}
+                  onPointerCancel={() => engineRef.current?.setTouchInput('throttle', false)}
                   onPointerLeave={() => engineRef.current?.setTouchInput('throttle', false)}
                   className="flex h-12 items-center justify-center rounded border border-[#c98b24]/60 bg-[#a92d22] px-4 text-xs font-black text-white"
                 >
@@ -1875,11 +2174,11 @@ export default function App() {
             </p>
 
             {/* Key Post-Race Metrics */}
-            <div className="mt-3 grid grid-cols-3 gap-1.5 text-center">
+            <div className="mt-3 grid grid-cols-4 gap-1.5 text-center">
               <div className="rounded border border-[#2a313c] bg-[#0f1217] py-2">
                 <div className="text-[9px] font-bold uppercase text-[#7e8899]">Top Speed</div>
                 <div className="text-sm font-black tabular-nums text-[#f0f2f5]">
-                  {hud.topSpeedReached} km/h
+                  {hud.topSpeedReached}
                 </div>
               </div>
               <div className="rounded border border-[#2a313c] bg-[#0f1217] py-2">
@@ -1888,10 +2187,17 @@ export default function App() {
                   {hud.overtakes}
                 </div>
               </div>
+              <div className="rounded border border-[#6e521b] bg-[#1d170b] py-2">
+                <div className="text-[9px] font-bold uppercase text-[#d8b15a]">Coins</div>
+                <div className="flex items-center justify-center gap-1 text-sm font-black tabular-nums text-[#ffd466]">
+                  <Coins className="h-3.5 w-3.5" />
+                  {hud.raceCoins}
+                </div>
+              </div>
               <div className="rounded border border-[#5e4822] bg-[#1d1810] py-2">
                 <div className="text-[9px] font-bold uppercase text-[#b59c6a]">Earned</div>
                 <div className="text-sm font-black tabular-nums text-[#e5be6b]">
-                  +{hud.creditsEarned + dailyBonusAwarded} CR
+                  +{hud.creditsEarned + dailyBonusAwarded}
                 </div>
               </div>
             </div>

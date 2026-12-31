@@ -51,8 +51,32 @@ export type DecalStyle = 'heritage' | 'dakar' | 'minimal' | 'chevron';
 export type PaintFinish = 'gloss' | 'matte';
 export type VisorTint = 'smoke' | 'clear' | 'gold' | 'glacier';
 export type ExhaustStyle = 'stock' | 'rally' | 'dual';
+export type HelmetStyle = 'full' | 'adv' | 'open';
+export type RiderPresetId =
+  | 'pokhara-boy'
+  | 'sherpa'
+  | 'mustang-nomad'
+  | 'ktm-pro'
+  | 'gorkha'
+  | 'lumbini';
 export type WeatherOverride = 'live' | 'dawn' | 'golden' | 'monsoon' | 'night' | 'snow';
 export type MedalTier = 'gold' | 'silver' | 'bronze' | 'none';
+
+export interface RiderPreset {
+  id: RiderPresetId;
+  name: string;
+  region: string;
+  skinColor: string;
+  browColor: string;
+  hasStubble: boolean;
+  suitColor: string;
+  gloveColor: string;
+  scarfColor: string;
+  helmetStyle: HelmetStyle;
+  helmetColor: string;
+  visorTint: VisorTint;
+  accentColor: string;
+}
 
 export interface BikeLivery {
   primaryColor: string;
@@ -63,6 +87,11 @@ export interface BikeLivery {
   finish: PaintFinish;
   visorTint: VisorTint;
   riderSuitColor?: string;
+  riderPreset?: RiderPresetId;
+  helmetStyle?: HelmetStyle;
+  helmetColor?: string;
+  gloveColor?: string;
+  scarfColor?: string;
   numberPlate?: string;
   exhaustStyle?: ExhaustStyle;
   panniers?: boolean;
@@ -76,6 +105,15 @@ export interface BikeUpgrades {
   nitro: number; // 0..3
 }
 
+export type VehicleClass = 'bike' | 'car' | 'suv' | 'truck' | 'bus' | 'plane';
+
+export interface CoinMission {
+  level: number;
+  title: string;
+  targetCoins: number;
+  rewardCr: number;
+}
+
 export interface BikeSpec {
   id:
     | 'himalaya-adv'
@@ -83,7 +121,13 @@ export interface BikeSpec {
     | 'mustang-scrambler'
     | 'annapurna-classic'
     | 'khumbu-enduro'
-    | 'trishuli-gt';
+    | 'trishuli-gt'
+    | 'apex-gt-car'
+    | 'pokhara-rally-car'
+    | 'mustang-4x4-suv'
+    | 'dakar-turbo-truck'
+    | 'pokhara-coach-bus'
+    | 'yeti-twin-otter';
   name: string;
   badge: string;
   primaryColor: string;
@@ -93,7 +137,20 @@ export interface BikeSpec {
   acceleration: number;
   handling: number;
   nitroCapacity: number;
-  style: 'adv' | 'sport' | 'scrambler' | 'cruiser' | 'enduro' | 'tourer';
+  style:
+    | 'adv'
+    | 'sport'
+    | 'scrambler'
+    | 'cruiser'
+    | 'enduro'
+    | 'tourer'
+    | 'supercar'
+    | 'rallycar'
+    | 'suv'
+    | 'truck'
+    | 'bus'
+    | 'plane';
+  vehicleClass?: VehicleClass;
 }
 
 export interface GhostSample {
@@ -252,6 +309,90 @@ export const DEFAULT_LIVERIES: Record<string, BikeLivery> = {
     suspensionStiffness: 1.08,
     finalDrive: 1.08,
   },
+  'apex-gt-car': {
+    primaryColor: '#c9261e',
+    accentColor: '#f0b43b',
+    frameColor: '#14171d',
+    rimColor: '#d0d5dd',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'smoke',
+    numberPlate: '01',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 1.2,
+    finalDrive: 1.1,
+  },
+  'pokhara-rally-car': {
+    primaryColor: '#1c5385',
+    accentColor: '#eab308',
+    frameColor: '#1c2026',
+    rimColor: '#e5e7eb',
+    decalStyle: 'chevron',
+    finish: 'gloss',
+    visorTint: 'glacier',
+    numberPlate: '42',
+    exhaustStyle: 'rally',
+    panniers: false,
+    suspensionStiffness: 1.05,
+    finalDrive: 0.98,
+  },
+  'mustang-4x4-suv': {
+    primaryColor: '#485942',
+    accentColor: '#c99334',
+    frameColor: '#1f2329',
+    rimColor: '#2d3138',
+    decalStyle: 'dakar',
+    finish: 'matte',
+    visorTint: 'smoke',
+    numberPlate: '77',
+    exhaustStyle: 'rally',
+    panniers: true,
+    suspensionStiffness: 0.88,
+    finalDrive: 0.95,
+  },
+  'dakar-turbo-truck': {
+    primaryColor: '#d97706',
+    accentColor: '#181c22',
+    frameColor: '#1c1f24',
+    rimColor: '#4b5563',
+    decalStyle: 'dakar',
+    finish: 'matte',
+    visorTint: 'gold',
+    numberPlate: '501',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 0.84,
+    finalDrive: 0.94,
+  },
+  'pokhara-coach-bus': {
+    primaryColor: '#e8ebef',
+    accentColor: '#b92d22',
+    frameColor: '#1d222b',
+    rimColor: '#adb6c4',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'smoke',
+    numberPlate: '108',
+    exhaustStyle: 'stock',
+    panniers: true,
+    suspensionStiffness: 0.82,
+    finalDrive: 0.95,
+  },
+  'yeti-twin-otter': {
+    primaryColor: '#eef2f6',
+    accentColor: '#c9261e',
+    frameColor: '#1a2738',
+    rimColor: '#c7cfd9',
+    decalStyle: 'chevron',
+    finish: 'gloss',
+    visorTint: 'glacier',
+    numberPlate: '9NA',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 1.0,
+    finalDrive: 1.08,
+  },
 };
 
 export const PAINT_SWATCHES = [
@@ -289,6 +430,131 @@ export const RIDER_SUIT_SWATCHES = [
   { name: 'Alpine Slate', hex: '#283d4f' },
   { name: 'Sandstone', hex: '#7a6852' },
 ];
+
+export const FRAME_SWATCHES = [
+  { name: 'Stealth Steel', hex: '#252930' },
+  { name: 'Raw Titanium', hex: '#7b828e' },
+  { name: 'Rally Crimson', hex: '#8f241c' },
+  { name: 'Bronze Alloy', hex: '#8c6936' },
+  { name: 'Alpine Blue', hex: '#234a6e' },
+  { name: 'Matte Graphite', hex: '#3b3f47' },
+];
+
+export const GLOVE_SWATCHES = [
+  { name: 'Carbon Black', hex: '#1a1d22' },
+  { name: 'Oxblood Leather', hex: '#6e231c' },
+  { name: 'Tan Touring', hex: '#8c6239' },
+  { name: 'Alpine Blue', hex: '#285278' },
+  { name: 'Hi-Vis Amber', hex: '#c98a1c' },
+  { name: 'Olive Cordura', hex: '#394f3a' },
+];
+
+export const SCARF_SWATCHES = [
+  { name: 'Dhaka Crimson', hex: '#9e2620' },
+  { name: 'Khata White', hex: '#e5e0d5' },
+  { name: 'Saffron Gold', hex: '#c98f24' },
+  { name: 'Glacier Blue', hex: '#3b6d8c' },
+  { name: 'Pine Green', hex: '#30543b' },
+  { name: 'Charcoal Wool', hex: '#2b2f36' },
+];
+
+export const RIDER_PRESETS: RiderPreset[] = [
+  {
+    id: 'pokhara-boy',
+    name: 'Pokhara Street',
+    region: 'Lakeside · Kaski',
+    skinColor: '#c9936d',
+    browColor: '#231a15',
+    hasStubble: false,
+    suitColor: '#20364a',
+    gloveColor: '#c98a1c',
+    scarfColor: '#9e2620',
+    helmetStyle: 'open',
+    helmetColor: '#d8dbe0',
+    visorTint: 'clear',
+    accentColor: '#d49428',
+  },
+  {
+    id: 'sherpa',
+    name: 'Khumbu Sherpa',
+    region: 'Namche · Solukhumbu',
+    skinColor: '#bf8560',
+    browColor: '#1d1612',
+    hasStubble: true,
+    suitColor: '#7a251d',
+    gloveColor: '#1a1d22',
+    scarfColor: '#e5e0d5',
+    helmetStyle: 'adv',
+    helmetColor: '#a92d22',
+    visorTint: 'glacier',
+    accentColor: '#d49428',
+  },
+  {
+    id: 'mustang-nomad',
+    name: 'Mustang Nomad',
+    region: 'Jomsom · Upper Mustang',
+    skinColor: '#b57b56',
+    browColor: '#211914',
+    hasStubble: true,
+    suitColor: '#6b533b',
+    gloveColor: '#8c6239',
+    scarfColor: '#c98f24',
+    helmetStyle: 'adv',
+    helmetColor: '#b06d24',
+    visorTint: 'gold',
+    accentColor: '#1f2329',
+  },
+  {
+    id: 'ktm-pro',
+    name: 'Kathmandu Pro',
+    region: 'Ring Rd · Bagmati',
+    skinColor: '#cc9874',
+    browColor: '#1a1512',
+    hasStubble: false,
+    suitColor: '#1f2329',
+    gloveColor: '#6e231c',
+    scarfColor: '#9e2620',
+    helmetStyle: 'full',
+    helmetColor: '#1b1d22',
+    visorTint: 'smoke',
+    accentColor: '#b93126',
+  },
+  {
+    id: 'gorkha',
+    name: 'Gorkha Trail',
+    region: 'Manaslu · Gandaki',
+    skinColor: '#b8815d',
+    browColor: '#1f1813',
+    hasStubble: true,
+    suitColor: '#334232',
+    gloveColor: '#394f3a',
+    scarfColor: '#30543b',
+    helmetStyle: 'open',
+    helmetColor: '#35503b',
+    visorTint: 'clear',
+    accentColor: '#d49428',
+  },
+  {
+    id: 'lumbini',
+    name: 'Lumbini Tourer',
+    region: 'Rupandehi · Terai',
+    skinColor: '#b67d57',
+    browColor: '#1c1511',
+    hasStubble: false,
+    suitColor: '#d4c9b8',
+    gloveColor: '#8c6239',
+    scarfColor: '#c98f24',
+    helmetStyle: 'open',
+    helmetColor: '#c98f24',
+    visorTint: 'clear',
+    accentColor: '#7a251d',
+  },
+];
+
+export const RIDER_PRESET_BY_ID: Record<RiderPresetId, RiderPreset> = Object.fromEntries(
+  RIDER_PRESETS.map((r) => [r.id, r])
+) as Record<RiderPresetId, RiderPreset>;
+
 
 export const NEPAL_CITIES: NepalCity[] = [
   // Mid-Hills & Valleys
@@ -783,7 +1049,105 @@ export const BIKE_FLEET: BikeSpec[] = [
     handling: 1.02,
     nitroCapacity: 122,
     style: 'tourer',
+    vehicleClass: 'bike',
   },
+  {
+    id: 'apex-gt-car',
+    name: 'Apex GT-R V10',
+    badge: 'SUPERCAR',
+    primaryColor: '#c9261e',
+    accentColor: '#f0b43b',
+    frameColor: '#14171d',
+    topSpeedKmh: 308,
+    acceleration: 1.24,
+    handling: 1.14,
+    nitroCapacity: 132,
+    style: 'supercar',
+    vehicleClass: 'car',
+  },
+  {
+    id: 'pokhara-rally-car',
+    name: 'Pokhara WRC',
+    badge: 'RALLY COUPE',
+    primaryColor: '#1c5385',
+    accentColor: '#eab308',
+    frameColor: '#1c2026',
+    topSpeedKmh: 268,
+    acceleration: 1.18,
+    handling: 1.24,
+    nitroCapacity: 118,
+    style: 'rallycar',
+    vehicleClass: 'car',
+  },
+  {
+    id: 'mustang-4x4-suv',
+    name: 'Mustang 4×4',
+    badge: 'EXPEDITION SUV',
+    primaryColor: '#485942',
+    accentColor: '#c99334',
+    frameColor: '#1f2329',
+    topSpeedKmh: 238,
+    acceleration: 1.05,
+    handling: 1.06,
+    nitroCapacity: 128,
+    style: 'suv',
+    vehicleClass: 'suv',
+  },
+  {
+    id: 'dakar-turbo-truck',
+    name: 'Dakar Titan',
+    badge: 'RACE TRUCK',
+    primaryColor: '#d97706',
+    accentColor: '#181c22',
+    frameColor: '#1c1f24',
+    topSpeedKmh: 222,
+    acceleration: 0.94,
+    handling: 0.92,
+    nitroCapacity: 150,
+    style: 'truck',
+    vehicleClass: 'truck',
+  },
+  {
+    id: 'pokhara-coach-bus',
+    name: 'Pokhara Coach',
+    badge: 'TOURIST BUS',
+    primaryColor: '#e8ebef',
+    accentColor: '#b92d22',
+    frameColor: '#1d222b',
+    topSpeedKmh: 196,
+    acceleration: 0.88,
+    handling: 0.86,
+    nitroCapacity: 145,
+    style: 'bus',
+    vehicleClass: 'bus',
+  },
+  {
+    id: 'yeti-twin-otter',
+    name: 'Twin Otter',
+    badge: 'STOL AIRCRAFT',
+    primaryColor: '#eef2f6',
+    accentColor: '#c9261e',
+    frameColor: '#1a2738',
+    topSpeedKmh: 342,
+    acceleration: 1.28,
+    handling: 1.12,
+    nitroCapacity: 160,
+    style: 'plane',
+    vehicleClass: 'plane',
+  },
+];
+
+export const COIN_MISSIONS: CoinMission[] = [
+  { level: 1, title: 'Rookie Collector', targetCoins: 20, rewardCr: 300 },
+  { level: 2, title: 'Ring Rd Runner', targetCoins: 55, rewardCr: 500 },
+  { level: 3, title: 'Prithvi Gold Rush', targetCoins: 100, rewardCr: 750 },
+  { level: 4, title: 'Mustang Prospector', targetCoins: 160, rewardCr: 1000 },
+  { level: 5, title: 'Annapurna Hunter', targetCoins: 240, rewardCr: 1400 },
+  { level: 6, title: 'Sherpa Treasurer', targetCoins: 350, rewardCr: 1800 },
+  { level: 7, title: 'Everest Mogul', targetCoins: 500, rewardCr: 2400 },
+  { level: 8, title: 'Himalaya Legend', targetCoins: 700, rewardCr: 3200 },
+  { level: 9, title: 'Apex Billionaire', targetCoins: 950, rewardCr: 4500 },
+  { level: 10, title: 'Nepal Grandmaster', targetCoins: 1300, rewardCr: 6500 },
 ];
 
 export const WEATHER_OVERRIDE_OPTIONS: Array<{ id: WeatherOverride; label: string }> = [
