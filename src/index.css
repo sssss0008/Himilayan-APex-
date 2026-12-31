@@ -53,3 +53,24 @@
 .animate-speed-line {
   animation: speedLine 0.36s linear infinite;
 }
+
+/* Smooth pulse & alert transition requested for steep climb G-force and elevation indicators */
+@keyframes climbPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(212, 148, 40, 0.0);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 12px 1px rgba(185, 49, 38, 0.55);
+    transform: scale(1.03);
+  }
+}
+
+.animate-climb-pulse {
+  animation: climbPulse 1.35s ease-in-out infinite;
+}
+
+.hud-metric-transition {
+  transition: background-color 420ms ease, border-color 420ms ease, color 420ms ease;
+}
+

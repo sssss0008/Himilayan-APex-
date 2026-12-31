@@ -32,6 +32,8 @@ export interface LiveCityWeather {
   updatedAt: string;
 }
 
+export type RaceMode = 'sprint' | 'circuit';
+
 export interface RaceStage {
   id: string;
   name: string;
@@ -39,13 +41,49 @@ export interface RaceStage {
   destinationId: string;
   biome: TerrainBiome;
   laps: number;
+  mode?: RaceMode;
   approxDistanceKm: number;
   difficulty: 1 | 2 | 3 | 4 | 5;
   highway: string;
 }
 
+export type DecalStyle = 'heritage' | 'dakar' | 'minimal' | 'chevron';
+export type PaintFinish = 'gloss' | 'matte';
+export type VisorTint = 'smoke' | 'clear' | 'gold' | 'glacier';
+export type ExhaustStyle = 'stock' | 'rally' | 'dual';
+export type WeatherOverride = 'live' | 'dawn' | 'golden' | 'monsoon' | 'night' | 'snow';
+export type MedalTier = 'gold' | 'silver' | 'bronze' | 'none';
+
+export interface BikeLivery {
+  primaryColor: string;
+  accentColor: string;
+  frameColor: string;
+  rimColor: string;
+  decalStyle: DecalStyle;
+  finish: PaintFinish;
+  visorTint: VisorTint;
+  riderSuitColor?: string;
+  numberPlate?: string;
+  exhaustStyle?: ExhaustStyle;
+  panniers?: boolean;
+  suspensionStiffness?: number; // 0.7..1.3
+  finalDrive?: number; // 0.85..1.15 (lower = accel, higher = top speed)
+}
+
+export interface BikeUpgrades {
+  engine: number; // 0..3
+  handling: number; // 0..3
+  nitro: number; // 0..3
+}
+
 export interface BikeSpec {
-  id: 'himalaya-adv' | 'everest-rr' | 'mustang-scrambler';
+  id:
+    | 'himalaya-adv'
+    | 'everest-rr'
+    | 'mustang-scrambler'
+    | 'annapurna-classic'
+    | 'khumbu-enduro'
+    | 'trishuli-gt';
   name: string;
   badge: string;
   primaryColor: string;
@@ -55,7 +93,25 @@ export interface BikeSpec {
   acceleration: number;
   handling: number;
   nitroCapacity: number;
-  style: 'adv' | 'sport' | 'scrambler';
+  style: 'adv' | 'sport' | 'scrambler' | 'cruiser' | 'enduro' | 'tourer';
+}
+
+export interface GhostSample {
+  t: number;
+  s: number;
+  lane: number;
+  lean: number;
+  airY: number;
+}
+
+export interface RouteLatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface RouteElevationPoint {
+  distKm: number;
+  elevationM: number;
 }
 
 export interface RouteMetrics {
@@ -63,6 +119,8 @@ export interface RouteMetrics {
   durationMillis: number;
   originId: string;
   destinationId: string;
+  path?: RouteLatLng[];
+  elevationProfile?: RouteElevationPoint[];
 }
 
 export interface StageRecord {
@@ -70,7 +128,167 @@ export interface StageRecord {
   bestPosition: number;
   wins: number;
   plays: number;
+  medal?: MedalTier;
+  ghost?: GhostSample[];
 }
+
+export interface TourEvent {
+  id: string;
+  index: number;
+  division: 'Terai Plains' | 'Mid-Hills' | 'High Himalaya';
+  stage: RaceStage;
+  goldTimeSec: number;
+  silverTimeSec: number;
+  bronzeTimeSec: number;
+  rewardCr: number;
+}
+
+export interface DailyChallenge {
+  dateKey: string;
+  title: string;
+  stage: RaceStage;
+  lockedBikeId: BikeSpec['id'];
+  weatherOverride: Exclude<WeatherOverride, 'live'>;
+  targetTimeSec: number;
+  bonusCredits: number;
+  rulesLabel: string;
+}
+
+export interface PlayerGarageState {
+  credits: number;
+  liveries: Record<string, BikeLivery>;
+  upgrades: Record<string, BikeUpgrades>;
+  completedDailyKey?: string;
+}
+
+export const DEFAULT_LIVERIES: Record<string, BikeLivery> = {
+  'himalaya-adv': {
+    primaryColor: '#a92d22',
+    accentColor: '#d49428',
+    frameColor: '#252930',
+    rimColor: '#9fa6b2',
+    decalStyle: 'heritage',
+    finish: 'matte',
+    visorTint: 'smoke',
+    riderSuitColor: '#1f2329',
+    numberPlate: '07',
+    exhaustStyle: 'rally',
+    panniers: true,
+    suspensionStiffness: 1.0,
+    finalDrive: 1.0,
+  },
+  'everest-rr': {
+    primaryColor: '#1f4f73',
+    accentColor: '#e2e5ea',
+    frameColor: '#1e2228',
+    rimColor: '#cbd0d8',
+    decalStyle: 'chevron',
+    finish: 'gloss',
+    visorTint: 'glacier',
+    riderSuitColor: '#1a2029',
+    numberPlate: '24',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 1.15,
+    finalDrive: 1.06,
+  },
+  'mustang-scrambler': {
+    primaryColor: '#b06d24',
+    accentColor: '#202226',
+    frameColor: '#363940',
+    rimColor: '#a68750',
+    decalStyle: 'dakar',
+    finish: 'matte',
+    visorTint: 'gold',
+    riderSuitColor: '#2e261f',
+    numberPlate: '55',
+    exhaustStyle: 'rally',
+    panniers: false,
+    suspensionStiffness: 0.92,
+    finalDrive: 0.96,
+  },
+  'annapurna-classic': {
+    primaryColor: '#35503b',
+    accentColor: '#c9973e',
+    frameColor: '#222426',
+    rimColor: '#c5cbd3',
+    decalStyle: 'minimal',
+    finish: 'gloss',
+    visorTint: 'clear',
+    riderSuitColor: '#3c2a1e',
+    numberPlate: '35',
+    exhaustStyle: 'stock',
+    panniers: true,
+    suspensionStiffness: 0.88,
+    finalDrive: 0.94,
+  },
+  'khumbu-enduro': {
+    primaryColor: '#8f442e',
+    accentColor: '#d8dbe0',
+    frameColor: '#292d34',
+    rimColor: '#2b2e33',
+    decalStyle: 'dakar',
+    finish: 'matte',
+    visorTint: 'gold',
+    riderSuitColor: '#232830',
+    numberPlate: '18',
+    exhaustStyle: 'rally',
+    panniers: false,
+    suspensionStiffness: 0.82,
+    finalDrive: 0.9,
+  },
+  'trishuli-gt': {
+    primaryColor: '#374151',
+    accentColor: '#b93126',
+    frameColor: '#1b1d22',
+    rimColor: '#b4bac4',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'smoke',
+    riderSuitColor: '#1b1d22',
+    numberPlate: '90',
+    exhaustStyle: 'dual',
+    panniers: true,
+    suspensionStiffness: 1.08,
+    finalDrive: 1.08,
+  },
+};
+
+export const PAINT_SWATCHES = [
+  { name: 'Vermilion Rally', hex: '#a92d22' },
+  { name: 'Slate Graphite', hex: '#374151' },
+  { name: 'Mustang Ochre', hex: '#b06d24' },
+  { name: 'Alpine Steel', hex: '#1f4f73' },
+  { name: 'Obsidian Matte', hex: '#1b1d22' },
+  { name: 'Chalk Pearl', hex: '#d8dbe0' },
+  { name: 'Pine Olive', hex: '#35503b' },
+  { name: 'Terracotta', hex: '#8f442e' },
+];
+
+export const ACCENT_SWATCHES = [
+  { name: 'Weathered Brass', hex: '#d49428' },
+  { name: 'Raw Aluminum', hex: '#d1d5db' },
+  { name: 'Charcoal', hex: '#1f2329' },
+  { name: 'Signal Amber', hex: '#d97706' },
+  { name: 'Crimson Stripe', hex: '#b93126' },
+  { name: 'Ice Slate', hex: '#7eb2c9' },
+];
+
+export const RIM_SWATCHES = [
+  { name: 'Brushed Alloy', hex: '#b4bac4' },
+  { name: 'Gunmetal', hex: '#4b525c' },
+  { name: 'Satin Bronze', hex: '#9e7d46' },
+  { name: 'Matte Black', hex: '#1c1f24' },
+];
+
+export const RIDER_SUIT_SWATCHES = [
+  { name: 'Graphite Cordura', hex: '#1f2329' },
+  { name: 'Saddle Leather', hex: '#4a3222' },
+  { name: 'Olive Field', hex: '#334232' },
+  { name: 'Rally Red', hex: '#7a251d' },
+  { name: 'Alpine Slate', hex: '#283d4f' },
+  { name: 'Sandstone', hex: '#7a6852' },
+];
 
 export const NEPAL_CITIES: NepalCity[] = [
   // Mid-Hills & Valleys
@@ -492,10 +710,10 @@ export const BIKE_FLEET: BikeSpec[] = [
     id: 'himalaya-adv',
     name: 'Himalaya 650',
     badge: 'ADV RALLY',
-    primaryColor: '#d93829', // Nepali crimson
-    accentColor: '#f5b700', // Brass gold
-    frameColor: '#262d38',
-    topSpeedKmh: 222,
+    primaryColor: '#a92d22',
+    accentColor: '#d49428',
+    frameColor: '#252930',
+    topSpeedKmh: 224,
     acceleration: 0.96,
     handling: 1.08,
     nitroCapacity: 100,
@@ -505,12 +723,12 @@ export const BIKE_FLEET: BikeSpec[] = [
     id: 'everest-rr',
     name: 'Everest RR-X',
     badge: 'APEX SPORT',
-    primaryColor: '#0284c7', // Glacier blue
-    accentColor: '#f8fafc', // Snow white
-    frameColor: '#1e293b',
-    topSpeedKmh: 248,
+    primaryColor: '#1f4f73',
+    accentColor: '#e2e5ea',
+    frameColor: '#1e2228',
+    topSpeedKmh: 252,
     acceleration: 1.08,
-    handling: 0.96,
+    handling: 0.98,
     nitroCapacity: 112,
     style: 'sport',
   },
@@ -518,16 +736,162 @@ export const BIKE_FLEET: BikeSpec[] = [
     id: 'mustang-scrambler',
     name: 'Mustang 500',
     badge: 'SCRAMBLER',
-    primaryColor: '#d97706', // Ochre saffron
-    accentColor: '#18181b',
-    frameColor: '#3f3f46',
-    topSpeedKmh: 214,
+    primaryColor: '#b06d24',
+    accentColor: '#202226',
+    frameColor: '#363940',
+    topSpeedKmh: 216,
     acceleration: 1.12,
     handling: 1.18,
     nitroCapacity: 94,
     style: 'scrambler',
   },
+  {
+    id: 'annapurna-classic',
+    name: 'Annapurna 350',
+    badge: 'CLASSIC',
+    primaryColor: '#35503b',
+    accentColor: '#c9973e',
+    frameColor: '#222426',
+    topSpeedKmh: 204,
+    acceleration: 0.91,
+    handling: 1.12,
+    nitroCapacity: 105,
+    style: 'cruiser',
+  },
+  {
+    id: 'khumbu-enduro',
+    name: 'Khumbu 250',
+    badge: 'ENDURO DIRT',
+    primaryColor: '#8f442e',
+    accentColor: '#d8dbe0',
+    frameColor: '#292d34',
+    topSpeedKmh: 208,
+    acceleration: 1.2,
+    handling: 1.28,
+    nitroCapacity: 90,
+    style: 'enduro',
+  },
+  {
+    id: 'trishuli-gt',
+    name: 'Trishuli 900',
+    badge: 'GRAND TOURER',
+    primaryColor: '#374151',
+    accentColor: '#b93126',
+    frameColor: '#1b1d22',
+    topSpeedKmh: 244,
+    acceleration: 1.03,
+    handling: 1.02,
+    nitroCapacity: 122,
+    style: 'tourer',
+  },
 ];
+
+export const WEATHER_OVERRIDE_OPTIONS: Array<{ id: WeatherOverride; label: string }> = [
+  { id: 'live', label: 'Live' },
+  { id: 'dawn', label: 'Dawn' },
+  { id: 'golden', label: 'Golden Hr' },
+  { id: 'monsoon', label: 'Monsoon' },
+  { id: 'night', label: 'Night' },
+  { id: 'snow', label: 'Snow Pass' },
+];
+
+// 24-city progressive Nepal Tour Championship grouped across all 3 geographical belts
+export const TOUR_CHAMPIONSHIP: TourEvent[] = (() => {
+  const orderedCityIds = [
+    // Terai Plains (7 cities -> 4 rounds using all 7 + link)
+    ['biratnagar', 'janakpur', 'Terai Plains'],
+    ['janakpur', 'birgunj', 'Terai Plains'],
+    ['birgunj', 'chitwan', 'Terai Plains'],
+    ['chitwan', 'butwal', 'Terai Plains'],
+    ['butwal', 'lumbini', 'Terai Plains'],
+    ['lumbini', 'dhangadhi', 'Terai Plains'],
+    // Mid-Hills (11 cities)
+    ['dhangadhi', 'birendranagar', 'Mid-Hills'],
+    ['birendranagar', 'tansen', 'Mid-Hills'],
+    ['tansen', 'pokhara', 'Mid-Hills'],
+    ['pokhara', 'bandipur', 'Mid-Hills'],
+    ['bandipur', 'kathmandu', 'Mid-Hills'],
+    ['kathmandu', 'lalitpur', 'Mid-Hills'],
+    ['lalitpur', 'bhaktapur', 'Mid-Hills'],
+    ['bhaktapur', 'dhulikhel', 'Mid-Hills'],
+    ['dhulikhel', 'nagarkot', 'Mid-Hills'],
+    ['nagarkot', 'dhankuta', 'Mid-Hills'],
+    ['dhankuta', 'ilam', 'Mid-Hills'],
+    // High Himalaya (6 cities)
+    ['ilam', 'salleri', 'High Himalaya'],
+    ['salleri', 'lukla', 'High Himalaya'],
+    ['lukla', 'namche', 'High Himalaya'],
+    ['namche', 'manang', 'High Himalaya'],
+    ['manang', 'jomsom', 'High Himalaya'],
+    ['jomsom', 'jumla', 'High Himalaya'],
+  ] as const;
+
+  return orderedCityIds.map(([origId, destId, division], idx) => {
+    const orig = CITY_BY_ID[origId];
+    const dest = CITY_BY_ID[destId];
+    const stage = buildStageFromCities(orig, dest, null, idx % 2 === 0 ? 'sprint' : 'circuit');
+    stage.id = `tour-${String(idx + 1).padStart(2, '0')}-${origId}-${destId}`;
+    const baseSec = stage.mode === 'sprint' ? 28 + stage.difficulty * 3.5 : 54 + stage.difficulty * 5;
+    return {
+      id: stage.id,
+      index: idx + 1,
+      division,
+      stage,
+      goldTimeSec: Math.round(baseSec),
+      silverTimeSec: Math.round(baseSec * 1.18),
+      bronzeTimeSec: Math.round(baseSec * 1.38),
+      rewardCr: 180 + stage.difficulty * 45 + (division === 'High Himalaya' ? 120 : 0),
+    };
+  });
+})();
+
+export function getDailyChallenge(date = new Date()): DailyChallenge {
+  const dateKey = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    date.getUTCDate()
+  ).padStart(2, '0')}`;
+  let seed = 0;
+  for (let i = 0; i < dateKey.length; i++) {
+    seed = (seed * 31 + dateKey.charCodeAt(i)) >>> 0;
+  }
+  const stagePool = CURATED_STAGES;
+  const baseStage = stagePool[seed % stagePool.length];
+  const bikePool: BikeSpec['id'][] = [
+    'annapurna-classic',
+    'khumbu-enduro',
+    'mustang-scrambler',
+    'himalaya-adv',
+    'trishuli-gt',
+    'everest-rr',
+  ];
+  const weatherPool: Exclude<WeatherOverride, 'live'>[] = [
+    'monsoon',
+    'night',
+    'golden',
+    'snow',
+    'dawn',
+  ];
+  const lockedBikeId = bikePool[(seed >>> 3) % bikePool.length];
+  const weatherOverride = weatherPool[(seed >>> 6) % weatherPool.length];
+  const mode: RaceMode = seed % 2 === 0 ? 'sprint' : 'circuit';
+  const stage: RaceStage = {
+    ...baseStage,
+    id: `daily-${dateKey}`,
+    mode,
+    laps: mode === 'sprint' ? 1 : 2,
+  };
+  const bikeSpec = BIKE_FLEET.find((b) => b.id === lockedBikeId) ?? BIKE_FLEET[0];
+  const targetTimeSec = mode === 'sprint' ? 32 : 58;
+  return {
+    dateKey,
+    title: `${baseStage.name} Daily`,
+    stage,
+    lockedBikeId,
+    weatherOverride,
+    targetTimeSec,
+    bonusCredits: 450,
+    rulesLabel: `Locked: ${bikeSpec.name} · ${weatherOverride.toUpperCase()} · ${mode.toUpperCase()}`,
+  };
+}
 
 export function mapWmoWeatherCode(code: number): {
   label: string;
@@ -549,7 +913,8 @@ export function mapWmoWeatherCode(code: number): {
 export function buildStageFromCities(
   origin: NepalCity,
   destination: NepalCity,
-  routeMetrics?: RouteMetrics | null
+  routeMetrics?: RouteMetrics | null,
+  mode: RaceMode = 'circuit'
 ): RaceStage {
   const distKm = routeMetrics
     ? Math.max(8, Math.round(routeMetrics.distanceMeters / 1000))
@@ -576,7 +941,8 @@ export function buildStageFromCities(
     originId: origin.id,
     destinationId: destination.id,
     biome,
-    laps: 2,
+    mode,
+    laps: mode === 'sprint' ? 1 : 2,
     approxDistanceKm: distKm,
     difficulty: diff,
     highway: `${origin.highwayTag} Link`,

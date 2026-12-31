@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "RiderPrivate": {
+      "title": "RiderPrivate",
+      "description": "Private authenticated rider profile including email and cloud garage progression.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "credits": { "type": "number" },
+        "totalWins": { "type": "number" },
+        "totalRaces": { "type": "number" },
+        "bestTopSpeedKmh": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "credits", "totalWins", "totalRaces", "bestTopSpeedKmh", "createdAt", "updatedAt"]
+    },
+    "PublicRider": {
+      "title": "PublicRider",
+      "description": "Public non-PII rider summary card for cross-player performance tracking.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "bikeName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "primaryColor": { "type": "string", "minLength": 4, "maxLength": 9, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "totalWins": { "type": "number" },
+        "bestTopSpeedKmh": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "bikeName", "primaryColor", "totalWins", "bestTopSpeedKmh", "visibility", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Personal-best race time submitted per stage by a rider, challengeable by other players.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "stageId": { "type": "string", "minLength": 1, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "originName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "destName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "bikeId": { "type": "string", "minLength": 1, "maxLength": 48, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bikeName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "primaryColor": { "type": "string", "minLength": 4, "maxLength": 9, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "timeSec": { "type": "number" },
+        "topSpeedKmh": { "type": "number" },
+        "position": { "type": "number" },
+        "medal": { "type": "string", "enum": ["gold", "silver", "bronze", "none"] },
+        "difficulty": { "type": "string", "enum": ["novice", "pro", "sherpa"] },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "stageId", "originName", "destName", "bikeId", "bikeName", "primaryColor", "timeSec", "topSpeedKmh", "position", "medal", "difficulty", "visibility", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/riders/{userId}": {
+      "schema": { "$ref": "#/entities/RiderPrivate" },
+      "description": "Private rider profile & progression (strictly owner-only read/write, PII isolated)."
+    },
+    "/publicRiders/{userId}": {
+      "schema": { "$ref": "#/entities/PublicRider" },
+      "description": "Public non-PII rider summary card readable by signed-in riders."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Global personal-best stage leaderboard entries keyed by {stageId}__{uid}."
+    }
+  }
+}

@@ -128,6 +128,123 @@ app.get('/api/nepal-live', async (req, res) => {
   }
 });
 
+// Sample real elevation profile along a route (uses Open-Meteo free elevation API so demo Maps quota is preserved)
+app.post('/api/route-elevation', async (req, res) => {
+  const { points } = req.body ?? {};
+  if (!Array.isArray(points) || points.length < 2) {
+    res.status(400).json({ error: 'Provide at least 2 route points.' });
+    return;
+  }
+
+  // Downsample up to 18 evenly spaced samples
+  const maxSamples = 18;
+  const sampled: Array<{ lat: number; lng: number }> = [];
+  if (points.length <= maxSamples) {
+    points.forEach((p) => sampled.push({ lat: Number(p.lat), lng: Number(p.lng) }));
+  } else {
+    for (let i = 0; i < maxSamples; i++) {
+      const idx = Math.round((i / (maxSamples - 1)) * (points.length - 1));
+      const p = points[idx];
+      sampled.push({ lat: Number(p.lat), lng: Number(p.lng) });
+    }
+  }
+
+  try {
+    const lats = sampled.map((p) => p.lat.toFixed(4)).join(',');
+    const lngs = sampled.map((p) => p.lng.toFixed(4)).join(',');
+    const url = `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'HimalayaApex-NepalRally/1.0' },
+    });
+    if (!response.ok) {
+      throw new Error(`Elevation feed error: ${response.status}`);
+    }
+    const data = await response.json();
+    const elevations: number[] = Array.isArray(data?.elevation) ? data.elevation : [];
+
+    let cumulativeKm = 0;
+    const profile = sampled.map((p, idx) => {
+      if (idx > 0) {
+        const prev = sampled[idx - 1];
+        const dLat = ((p.lat - prev.lat) * Math.PI) / 180;
+        const dLng = ((p.lng - prev.lng) * Math.PI) / 180;
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos((prev.lat * Math.PI) / 180) *
+            Math.cos((p.lat * Math.PI) / 180) *
+            Math.sin(dLng / 2) ** 2;
+        cumulativeKm += 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+      return {
+        distKm: Number(cumulativeKm.toFixed(1)),
+        elevationM: Math.round(Number(elevations[idx] ?? 0)),
+      };
+    });
+
+    res.json({ profile });
+  } catch (err) {
+    console.error('Elevation profile error:', err);
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to fetch elevation profile.',
+    });
+  }
+});
+
+// Cached server-side satellite imagery proxy for photorealistic 3D Nepal terrain draping
+const satTileCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
+const MAX_SAT_CACHE = 120;
+
+app.get('/api/sat-tile/:z/:x/:y', async (req, res) => {
+  const z = Number(req.params.z);
+  const x = Number(req.params.x);
+  const y = Number(req.params.y);
+  if (
+    !Number.isInteger(z) ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    z < 5 ||
+    z > 15 ||
+    x < 0 ||
+    y < 0
+  ) {
+    res.status(400).send('Invalid tile coordinates');
+    return;
+  }
+  const key = `${z}/${x}/${y}`;
+  const hit = satTileCache.get(key);
+  if (hit && Date.now() - hit.ts < 6 * 60 * 60 * 1000) {
+    res.setHeader('Content-Type', hit.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(hit.buf);
+    return;
+  }
+
+  try {
+    const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'HimalayaApex-NepalRally/1.0' },
+    });
+    if (!response.ok) {
+      res.status(response.status).send('Upstream tile error');
+      return;
+    }
+    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    const arrBuf = await response.arrayBuffer();
+    const buf = Buffer.from(arrBuf);
+    if (satTileCache.size >= MAX_SAT_CACHE) {
+      const oldestKey = satTileCache.keys().next().value;
+      if (oldestKey) satTileCache.delete(oldestKey);
+    }
+    satTileCache.set(key, { buf, contentType, ts: Date.now() });
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  } catch (err) {
+    console.error('Satellite tile proxy error:', err);
+    res.status(502).send('Satellite tile unavailable');
+  }
+});
+
 // Optional live city intel powered by Gemini API with Google Maps Grounding
 const cityIntelCache: Record<string, { fetchedAt: number; payload: unknown }> = {};
 

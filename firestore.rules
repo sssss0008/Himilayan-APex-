@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHex(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidRiderPrivate(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'credits',
+          'totalWins', 'totalRaces', 'bestTopSpeedKmh', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'credits',
+          'totalWins', 'totalRaces', 'bestTopSpeedKmh', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && data.credits is number && data.credits >= 0 && data.credits <= 10000000
+        && data.totalWins is number && data.totalWins >= 0 && data.totalWins <= 100000
+        && data.totalRaces is number && data.totalRaces >= 0 && data.totalRaces <= 500000
+        && data.bestTopSpeedKmh is number && data.bestTopSpeedKmh >= 0 && data.bestTopSpeedKmh <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicRider(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'bikeName', 'primaryColor',
+          'totalWins', 'bestTopSpeedKmh', 'visibility', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'bikeName', 'primaryColor',
+          'totalWins', 'bestTopSpeedKmh', 'visibility', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && data.bikeName is string && data.bikeName.size() >= 1 && data.bikeName.size() <= 64
+        && isValidHex(data.primaryColor)
+        && data.totalWins is number && data.totalWins >= 0 && data.totalWins <= 100000
+        && data.bestTopSpeedKmh is number && data.bestTopSpeedKmh >= 0 && data.bestTopSpeedKmh <= 500
+        && data.visibility == 'public'
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'stageId', 'originName', 'destName',
+          'bikeId', 'bikeName', 'primaryColor', 'timeSec', 'topSpeedKmh',
+          'position', 'medal', 'difficulty', 'visibility', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'stageId', 'originName', 'destName',
+          'bikeId', 'bikeName', 'primaryColor', 'timeSec', 'topSpeedKmh',
+          'position', 'medal', 'difficulty', 'visibility', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64
+        && isValidId(data.stageId) && data.stageId.size() <= 96
+        && data.originName is string && data.originName.size() >= 1 && data.originName.size() <= 64
+        && data.destName is string && data.destName.size() >= 1 && data.destName.size() <= 64
+        && isValidId(data.bikeId) && data.bikeId.size() <= 48
+        && data.bikeName is string && data.bikeName.size() >= 1 && data.bikeName.size() <= 64
+        && isValidHex(data.primaryColor)
+        && data.timeSec is number && data.timeSec > 0 && data.timeSec < 3600
+        && data.topSpeedKmh is number && data.topSpeedKmh >= 0 && data.topSpeedKmh <= 500
+        && data.position is number && data.position >= 1 && data.position <= 4
+        && data.medal in ['gold', 'silver', 'bronze', 'none']
+        && data.difficulty in ['novice', 'pro', 'sherpa']
+        && data.visibility == 'public'
+        && data.updatedAt is timestamp;
+    }
+
+    // Private rider profile (strictly isolated PII)
+    match /riders/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidRiderPrivate(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidRiderPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'credits', 'totalWins', 'totalRaces', 'bestTopSpeedKmh', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // Public non-PII rider summary card for cross-player performance tracking
+    match /publicRiders/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidPublicRider(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && existing().uid == request.auth.uid
+        && isValidPublicRider(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'bikeName', 'primaryColor', 'totalWins', 'bestTopSpeedKmh', 'visibility', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    // Global stage leaderboard runs keyed by {stageId}__{uid}
+    match /leaderboard/{entryId} {
+      allow get: if isSignedIn() && isValidId(entryId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidLeaderboardEntry(incoming())
+        && entryId == incoming().stageId + '__' + request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidLeaderboardEntry(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().stageId == existing().stageId
+        && entryId == existing().stageId + '__' + request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'bikeId', 'bikeName', 'primaryColor',
+          'timeSec', 'topSpeedKmh', 'position', 'medal', 'difficulty', 'visibility', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(entryId)
+        && existing().uid == request.auth.uid;
+    }
+  }
+}
