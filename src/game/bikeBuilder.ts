@@ -23,7 +23,11 @@ export interface BikeRig {
   jacketMat: THREE.MeshStandardMaterial;
   shadowMesh: THREE.Mesh;
   propellers?: THREE.Object3D[];
+  mainRotors?: THREE.Object3D[];
+  tailRotors?: THREE.Object3D[];
   navLightMats?: THREE.MeshStandardMaterial[];
+  leftBlinkMat?: THREE.MeshStandardMaterial;
+  rightBlinkMat?: THREE.MeshStandardMaterial;
   updateDash: (speedKmh: number, gear: number, nitroPct: number) => void;
   applyLivery: (livery: BikeLivery) => void;
 }
@@ -928,6 +932,29 @@ export function buildMotorcycle(
   tailLight.position.set(0, 1.01, 0.95);
   bodyLean.add(tailLight);
 
+  // Working Left & Right Amber Turn Signal Indicator Pods (front + rear)
+  const leftBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  const rightBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  for (const s of [-1, 1]) {
+    const bMat = s < 0 ? leftBlinkMat : rightBlinkMat;
+    const rPod = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.04, 0.045), bMat);
+    rPod.position.set(s * 0.165, 0.97, 0.94);
+    bodyLean.add(rPod);
+    const fPod = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.04, 0.045), bMat);
+    fPod.position.set(s * 0.24, 1.0, -0.56);
+    steering.add(fPod);
+  }
+
   // Rear Number Plate
   const rearPlate = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.14, 0.014), plateMat);
   rearPlate.position.set(0, 0.82, 0.97);
@@ -1302,6 +1329,8 @@ export function buildMotorcycle(
     helmetMat,
     jacketMat,
     shadowMesh,
+    leftBlinkMat,
+    rightBlinkMat,
     updateDash,
     applyLivery,
   };

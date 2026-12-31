@@ -4,6 +4,9 @@ export interface TrafficVehicleRig {
   root: THREE.Group;
   wheels: THREE.Mesh[];
   kind: 'truck' | 'jeep' | 'bus' | 'yak';
+  brakeMat?: THREE.MeshStandardMaterial;
+  leftBlinkMat?: THREE.MeshStandardMaterial;
+  rightBlinkMat?: THREE.MeshStandardMaterial;
 }
 
 function createTruckSignTexture(title: string, sub: string, bg: string, border: string, textCol: string) {
@@ -170,6 +173,18 @@ export function buildNepaliTraffic(
     color: 0xf59e0b,
     emissive: 0xd97706,
     emissiveIntensity: 1.0,
+  });
+  const leftBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  const rightBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
   });
 
   const makeWheel = (r: number, w: number, twin = false) => {
@@ -398,8 +413,16 @@ export function buildNepaliTraffic(
       const marker = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.08), amberMat);
       marker.position.set(side * 1.08, 3.16, -4.94);
       root.add(marker);
+      const bMat = side < 0 ? leftBlinkMat : rightBlinkMat;
+      const fb = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.16, 0.09), bMat);
+      fb.position.set(side * 1.2, 0.98, -4.93);
+      const rb = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.18, 0.09), bMat);
+      rb.position.set(side * 1.2, 1.05, 4.93);
+      const sm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.2), bMat);
+      sm.position.set(side * 1.3, 1.28, -2.5);
+      root.add(fb, rb, sm);
     }
-    return { root, wheels, kind };
+    return { root, wheels, kind, brakeMat: tailMat, leftBlinkMat, rightBlinkMat };
   }
 
   if (kind === 'truck') {
@@ -520,8 +543,14 @@ export function buildNepaliTraffic(
       const marker = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 0.08), amberMat);
       marker.position.set(side * 0.92, 2.86, -3.08);
       root.add(marker);
+      const bMat = side < 0 ? leftBlinkMat : rightBlinkMat;
+      const fb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.09), bMat);
+      fb.position.set(side * 1.08, 1.06, -3.76);
+      const rb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.16, 0.09), bMat);
+      rb.position.set(side * 1.16, 0.85, 3.37);
+      root.add(fb, rb);
     }
-    return { root, wheels, kind };
+    return { root, wheels, kind, brakeMat: tailMat, leftBlinkMat, rightBlinkMat };
   }
 
   // Rugged Nepali Hill 4x4 Jeep (Scorpio / Bolero highway shuttle)
@@ -606,7 +635,13 @@ export function buildNepaliTraffic(
     fog.rotation.x = Math.PI / 2;
     fog.position.set(side * 0.4, 0.88, -2.26);
     root.add(fog);
+    const bMat = side < 0 ? leftBlinkMat : rightBlinkMat;
+    const fb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.09), bMat);
+    fb.position.set(side * 0.9, 1.02, -2.12);
+    const rb = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.09), bMat);
+    rb.position.set(side * 0.94, 1.04, 2.12);
+    root.add(fb, rb);
   }
 
-  return { root, wheels, kind };
+  return { root, wheels, kind, brakeMat: tailMat, leftBlinkMat, rightBlinkMat };
 }

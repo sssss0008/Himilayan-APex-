@@ -44,6 +44,7 @@ import {
   type RiderPreset,
   type VisorTint,
 } from '../data/nepalCities';
+import { VehiclePreviewArt } from './VehiclePreviewArt';
 
 interface BikeGarageModalProps {
   isOpen: boolean;
@@ -204,6 +205,11 @@ export function BikeGarageModal({
               <X className="h-4 w-4" />
             </button>
           </div>
+        </div>
+
+        {/* Live Vehicle Silhouette Preview */}
+        <div className="border-b border-[#2b323d] bg-[#0e1218] px-4 py-2">
+          <VehiclePreviewArt spec={bike} livery={livery} className="h-14 w-full" />
         </div>
 
         {/* 8-Icon Mid Navigation Bar */}

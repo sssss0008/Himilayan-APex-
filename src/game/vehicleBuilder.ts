@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { BikeLivery, BikeSpec } from '../data/nepalCities';
 import { buildMotorcycle, type BikeRig } from './bikeBuilder';
+import { buildFighterJet, buildHelicopter } from './aircraftBuilder';
 import { createLiveryTexture } from './textures';
 
 interface BuildVehicleOpts {
@@ -772,6 +773,33 @@ function buildFourWheelVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, o
   // Suppress unused warning on beamY while keeping clean signature
   void beamY;
 
+  const leftBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  const rightBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  const bxOff = isTruck ? 1.15 : isSuv ? 0.98 : 0.94;
+  const bzFront = isTruck ? -3.45 : isSuv ? -2.28 : -2.22;
+  const bzRear = isTruck ? 3.52 : isSuv ? 2.28 : 2.24;
+  const byBlink = isTruck ? 1.08 : isSuv ? 1.04 : 0.72;
+  for (const s of [-1, 1]) {
+    const bMat = s < 0 ? leftBlinkMat : rightBlinkMat;
+    const fb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.09), bMat);
+    fb.position.set(s * bxOff, byBlink, bzFront);
+    const rb = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.09), bMat);
+    rb.position.set(s * bxOff, byBlink, bzRear);
+    const sb = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.09, 0.18), bMat);
+    sb.position.set(s * (bxOff + 0.08), byBlink + 0.34, -0.55);
+    bodyLean.add(fb, rb, sb);
+  }
+
   return {
     root,
     bodyLean,
@@ -792,6 +820,8 @@ function buildFourWheelVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, o
     helmetMat,
     jacketMat,
     shadowMesh,
+    leftBlinkMat,
+    rightBlinkMat,
     updateDash: () => {},
     applyLivery: (liv: BikeLivery) => {
       if (isGhost) return;
@@ -1043,15 +1073,31 @@ function buildBusVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opts: B
     wp.rotation.z = 0.08;
     bodyLean.add(wp);
   }
+  const isSajha = spec.id === 'sajha-ev-bus';
   const destBoard = new THREE.Mesh(
     new THREE.PlaneGeometry(2.05, 0.38),
-    new THREE.MeshBasicMaterial({ map: createBusSignTex('POKHARA EXPRESS', 'KATHMANDU ⇄ LAKESIDE', '#10161e', '#f5c24b') })
+    new THREE.MeshBasicMaterial({
+      map: createBusSignTex(
+        isSajha ? 'SAJHA EV' : 'POKHARA EXPRESS',
+        isSajha ? 'ZERO EMISSION · KATHMANDU' : 'KATHMANDU ⇄ LAKESIDE',
+        isSajha ? '#0d3b26' : '#10161e',
+        isSajha ? '#7ef2c2' : '#f5c24b'
+      ),
+    })
   );
   destBoard.position.set(0, 3.08, -4.92);
   destBoard.rotation.y = Math.PI;
   const rearBoard = new THREE.Mesh(
     new THREE.PlaneGeometry(2.18, 0.52),
-    new THREE.MeshStandardMaterial({ map: createBusSignTex('TOURIST COACH', 'HORN OK · NEPAL TOURS', '#8a231a', '#f0b43b'), roughness: 0.48 })
+    new THREE.MeshStandardMaterial({
+      map: createBusSignTex(
+        isSajha ? 'SAJHA YATAYAT' : 'TOURIST COACH',
+        isSajha ? 'ELECTRIC · NEPAL GREEN' : 'HORN OK · NEPAL TOURS',
+        isSajha ? '#175e3c' : '#8a231a',
+        isSajha ? '#a8ffd6' : '#f0b43b'
+      ),
+      roughness: 0.48,
+    })
   );
   rearBoard.position.set(0, 1.56, 4.92);
   bodyLean.add(destBoard, rearBoard);
@@ -1073,6 +1119,18 @@ function buildBusVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opts: B
   bag2.position.set(0, 3.64, 2.5);
   bodyLean.add(rack, ac, bag1, bag2);
 
+  const leftBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
+  const rightBlinkMat = new THREE.MeshStandardMaterial({
+    color: 0x6b4506,
+    emissive: 0xffa812,
+    emissiveIntensity: 0.08,
+    roughness: 0.2,
+  });
   for (const s of [-1, 1]) {
     const hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.08), headlightMat);
     hl.position.set(s * 0.94, 0.98, -4.93);
@@ -1082,7 +1140,14 @@ function buildBusVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opts: B
     arm.position.set(s * 1.44, 2.56, -4.76);
     const mir = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.38, 0.16), frameMat);
     mir.position.set(s * 1.58, 2.42, -4.74);
-    bodyLean.add(hl, tl, arm, mir);
+    const bMat = s < 0 ? leftBlinkMat : rightBlinkMat;
+    const fb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.1), bMat);
+    fb.position.set(s * 1.22, 0.98, -4.94);
+    const rb = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 0.1), bMat);
+    rb.position.set(s * 1.22, 1.08, 4.94);
+    const sb = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.24), bMat);
+    sb.position.set(s * 1.32, 1.32, -2.5);
+    bodyLean.add(hl, tl, arm, mir, fb, rb, sb);
   }
 
   const beamGeo = new THREE.PlaneGeometry(5.6, 20);
@@ -1130,6 +1195,8 @@ function buildBusVehicle(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opts: B
     helmetMat,
     jacketMat,
     shadowMesh,
+    leftBlinkMat,
+    rightBlinkMat,
     updateDash: () => {},
     applyLivery: (liv: BikeLivery) => {
       if (isGhost) return;
@@ -1353,6 +1420,34 @@ function buildTwinOtterPlane(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opt
   }
   root.add(frontWheel, rearWheel);
 
+  // Twin amphibious pontoon floats for the Phewa Seaplane / Hydroplane
+  if (spec.id === 'phewa-seaplane') {
+    const floatMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(initLiv.accentColor || '#f0b43b'),
+      roughness: 0.28,
+      metalness: 0.32,
+      clearcoat: 0.85,
+    });
+    for (const s of [-1, 1]) {
+      const hull = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.42, 6.2), floatMat);
+      hull.position.set(s * 1.28, 0.38, -0.35);
+      hull.castShadow = true;
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.25, 8), floatMat);
+      bow.rotation.x = -Math.PI / 2;
+      bow.position.set(s * 1.28, 0.42, -4.05);
+      const strutF = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.15, 8), frameMat);
+      strutF.position.set(s * 1.15, 0.92, -1.35);
+      strutF.rotation.z = s * 0.28;
+      const strutR = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 1.15, 8), frameMat);
+      strutR.position.set(s * 1.15, 0.92, 0.85);
+      strutR.rotation.z = s * 0.28;
+      bodyLean.add(hull, bow, strutF, strutR);
+    }
+    const crossBar = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.09, 0.14), frameMat);
+    crossBar.position.set(0, 0.56, -0.8);
+    bodyLean.add(crossBar);
+  }
+
   // Nose landing light cone
   const landingLight = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.14, 0.1), headlightMat);
   landingLight.position.set(0, 1.18, -3.65);
@@ -1423,6 +1518,12 @@ export function buildPlayableVehicle(
   shadowTex: THREE.CanvasTexture,
   opts: BuildVehicleOpts = {}
 ): BikeRig {
+  if (spec.vehicleClass === 'heli') {
+    return buildHelicopter(spec, shadowTex, opts);
+  }
+  if (spec.vehicleClass === 'jet') {
+    return buildFighterJet(spec, shadowTex, opts);
+  }
   if (spec.vehicleClass === 'plane') {
     return buildTwinOtterPlane(spec, shadowTex, opts);
   }

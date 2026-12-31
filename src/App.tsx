@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Aperture,
+  ArrowLeft,
+  ArrowRight,
   Bike,
+  Bus,
   Camera,
   Car,
   ChevronDown,
@@ -12,19 +15,28 @@ import {
   Coins,
   Compass,
   Download,
+  Fan,
   Film,
   Flag,
   Flame,
   Map as MapIcon,
   Mountain,
+  Music,
+  Navigation,
   Paintbrush,
   Pause,
+  Plane,
   Play,
+  Rocket,
   RotateCcw,
+  ShieldAlert,
+  ShoppingBag,
+  Star,
   Sun,
   Timer,
   Trophy,
   Truck,
+  Footprints,
   Volume2,
   VolumeX,
   X,
@@ -55,14 +67,18 @@ import { BikeGarageModal } from './components/BikeGarageModal';
 import { CloudLeaderboardModal } from './components/CloudLeaderboardModal';
 import { NepalMapModal } from './components/NepalMapModal';
 import { NepalTourModal } from './components/NepalTourModal';
+import { VehiclePreviewArt } from './components/VehiclePreviewArt';
 import { auth } from './lib/firebase';
 import { syncRaceToCloud, type CloudLeaderboardEntry } from './lib/cloudSync';
 import {
   RacingEngine,
   type AiDifficulty,
+  type CameraMode,
   type HudSnapshot,
   type ReplayCameraMode,
+  type ShowroomAngle,
 } from './game/RacingEngine';
+import type { MusicTrack } from './game/audio';
 
 const RECORDS_STORAGE_KEY = 'himalaya-apex-records-v1';
 const GARAGE_STORAGE_KEY = 'himalaya-apex-garage-v1';
@@ -194,18 +210,23 @@ const PHOTO_FILTERS: Array<{ id: PhotoFilter; label: string; css: string }> = [
   { id: 'mono', label: 'Monochrome', css: 'grayscale(1) contrast(1.22)' },
 ];
 
-type FleetFilter = 'all' | 'bike' | 'car' | 'heavy';
+type FleetFilter = 'all' | 'bike' | 'car' | 'heavy' | 'heli' | 'plane';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RacingEngine | null>(null);
   const recordedFinishRef = useRef<string | null>(null);
   const prevRaceCoinsRef = useRef<number>(0);
+  const prevDiscoveredRef = useRef<number>(0);
 
   const dailyChallenge = useMemo(() => getDailyChallenge(), []);
 
   const [selectedBike, setSelectedBike] = useState<BikeSpec>(BIKE_FLEET[0]);
   const [fleetFilter, setFleetFilter] = useState<FleetFilter>('all');
+  const [showroomAngle, setShowroomAngle] = useState<ShowroomAngle>('auto');
+  const [musicTrack, setMusicTrack] = useState<MusicTrack>('off');
+  const [hangarOpen, setHangarOpen] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
   const [coinProgress, setCoinProgress] = useState<CoinProgressState>(loadCoinProgress);
   const [missionToast, setMissionToast] = useState<{
     level: number;
@@ -228,6 +249,7 @@ export default function App() {
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('');
   const [hudHidden, setHudHidden] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
+  const [voiceLang, setVoiceLang] = useState<'en' | 'ne' | 'both' | 'off'>('both');
   const [quotaExceeded, setQuotaExceeded] = useState<boolean>(false);
   const [records, setRecords] = useState<Record<string, StageRecord>>(loadRecords);
   const [garage, setGarage] = useState<PlayerGarageState>(loadGarage);
@@ -297,7 +319,47 @@ export default function App() {
     heritageLabel: 'Boudha Stupa & Nyatapola Pagoda',
     floraLabel: 'Rhododendron · Deodar · Bamboo',
     faunaLabel: 'Spotted Deer · Monal · Red Panda',
+    freeRoam: false,
+    altitudeAglM: 0,
+    voiceEnabled: true,
+    discoveredCount: 0,
+    totalLandmarks: 0,
+    lastDiscoveryName: null,
+    voiceLang: 'both',
+    wantedLevel: 0,
+    fineTotalCr: 0,
+    lastCitation: null,
+    activeSignalState: null,
+    turnSignal: 'off',
+    policeChasing: false,
+    gpsLat: 27.7172,
+    gpsLng: 85.324,
+    headingDeg: 0,
+    nearAirportHangar: false,
+    nearbyShop: null,
+    musicTrack: 'off',
+    onFoot: false,
+    nearParkedVehicle: false,
   });
+
+  // Award +150 CR into player garage whenever a new open-world landmark beacon is discovered
+  useEffect(() => {
+    const prev = prevDiscoveredRef.current;
+    const curr = hud.discoveredCount;
+    if (curr < prev) {
+      prevDiscoveredRef.current = curr;
+      return;
+    }
+    if (curr > prev && hud.freeRoam) {
+      const gained = (curr - prev) * 150;
+      prevDiscoveredRef.current = curr;
+      setGarage((g) => {
+        const next: PlayerGarageState = { ...g, credits: g.credits + gained };
+        saveGarage(next);
+        return next;
+      });
+    }
+  }, [hud.discoveredCount, hud.freeRoam]);
 
   // Track real-time coin collection and award Subway Surfers-style mission level-up rewards
   useEffect(() => {
@@ -691,6 +753,29 @@ export default function App() {
     engineRef.current?.startRace();
   };
 
+  const handleStartFreeRoam = () => {
+    setGarageOpen(false);
+    setTourOpen(false);
+    setCloudOpen(false);
+    prevDiscoveredRef.current = 0;
+    engineRef.current?.startFreeRoam();
+  };
+
+  const handleSetVoiceLang = (lang: 'en' | 'ne' | 'both' | 'off') => {
+    setVoiceLang(lang);
+    engineRef.current?.setVoiceLang(lang);
+  };
+
+  const handlePayFine = () => {
+    const owed = hud.fineTotalCr;
+    setGarage((prev) => {
+      const next: PlayerGarageState = { ...prev, credits: Math.max(0, prev.credits - owed) };
+      saveGarage(next);
+      return next;
+    });
+    engineRef.current?.payPoliceFine();
+  };
+
   const handleNextStage = () => {
     const tourIdx = TOUR_CHAMPIONSHIP.findIndex((t) => t.id === currentStage.id);
     if (tourIdx >= 0) {
@@ -942,7 +1027,15 @@ export default function App() {
     if (fleetFilter === 'car') {
       return BIKE_FLEET.filter((v) => v.vehicleClass === 'car');
     }
-    return BIKE_FLEET.filter((v) => v.vehicleClass === 'suv' || v.vehicleClass === 'truck');
+    if (fleetFilter === 'heli') {
+      return BIKE_FLEET.filter((v) => v.vehicleClass === 'heli');
+    }
+    if (fleetFilter === 'plane') {
+      return BIKE_FLEET.filter((v) => v.vehicleClass === 'plane' || v.vehicleClass === 'jet');
+    }
+    return BIKE_FLEET.filter(
+      (v) => v.vehicleClass === 'suv' || v.vehicleClass === 'truck' || v.vehicleClass === 'bus'
+    );
   }, [fleetFilter]);
 
   return (
@@ -1160,6 +1253,50 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                <div className="flex items-center gap-0.5 rounded-sm border border-white/18 bg-[#0a0e15]/84 p-0.5">
+                  {([
+                    { id: 'en', label: 'EN' },
+                    { id: 'ne', label: 'ने' },
+                    { id: 'both', label: 'EN+ने' },
+                    { id: 'off', label: 'Mute' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSetVoiceLang(opt.id)}
+                      title={`Voice language: ${opt.label}`}
+                      className={`rounded-[2px] px-2 py-1 text-[10px] font-bold transition whitespace-nowrap ${
+                        voiceLang === opt.id
+                          ? 'bg-[#f0b43b] text-[#11151c]'
+                          : 'text-[#aebbd0] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1 rounded-sm border border-white/18 bg-[#0a0e15]/84 px-2 py-1" title="Nepali Cultural & Regional Folk Music Radio (Original copyright-safe melodies)">
+                  <Music className="h-3.5 w-3.5 text-[#4ade80] shrink-0" />
+                  <select
+                    aria-label="Nepali Folk Music Station"
+                    value={musicTrack}
+                    onChange={(e) => {
+                      const tr = e.target.value as MusicTrack;
+                      setMusicTrack(tr);
+                      engineRef.current?.setMusicTrack(tr);
+                    }}
+                    className="bg-transparent text-[11px] font-bold text-[#dce3ee] outline-none cursor-pointer pr-1"
+                  >
+                    <option value="off" className="bg-[#0e141f] text-white">Radio: Off</option>
+                    <option value="bansuri" className="bg-[#0e141f] text-white">Bansuri Flute</option>
+                    <option value="selo" className="bg-[#0e141f] text-white">Tamang Selo</option>
+                    <option value="dhime" className="bg-[#0e141f] text-white">Newari Dhime</option>
+                    <option value="tharu" className="bg-[#0e141f] text-white">Tharu Dhol</option>
+                    <option value="sherpa" className="bg-[#0e141f] text-white">Sherpa Chime</option>
+                    <option value="dohori" className="bg-[#0e141f] text-white">Lok Dohori</option>
+                    <option value="thamel" className="bg-[#0e141f] text-white">Thamel Folk</option>
+                  </select>
+                </div>
                 <button
                   type="button"
                   onClick={handleToggleMute}
@@ -1175,14 +1312,42 @@ export default function App() {
           {/* Bottom Dock: Class Filter Tabs + Slim Multi-Vehicle Lineup + Primary Race Now Trigger */}
           {!garageOpen && (
             <div className="pointer-events-auto mx-auto flex w-full max-w-6xl flex-col items-center gap-2.5">
-              {/* Vehicle Class Filter Row */}
-              <div className="flex flex-wrap items-center justify-center gap-1 rounded-sm border border-white/12 bg-[#090d14]/82 p-1">
-                {([
-                  { id: 'all', label: `All (${BIKE_FLEET.length})`, Icon: Trophy },
-                  { id: 'bike', label: 'Bikes (6)', Icon: Bike },
-                  { id: 'car', label: 'Cars (2)', Icon: Car },
-                  { id: 'heavy', label: 'SUV & Truck (2)', Icon: Truck },
-                ] as const).map(({ id, label, Icon }) => (
+              {/* Showroom Camera Angles + Vehicle Class Filter Row */}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <div className="flex items-center gap-1 rounded-sm border border-white/12 bg-[#090d14]/82 p-1">
+                  {([
+                    { id: 'auto', label: '3/4' },
+                    { id: 'front', label: 'Front' },
+                    { id: 'side', label: 'Side' },
+                    { id: 'rear', label: 'Rear' },
+                  ] as const).map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setShowroomAngle(id);
+                        engineRef.current?.setShowroomAngle(id);
+                      }}
+                      className={`flex items-center gap-1 rounded-[2px] px-2.5 py-1 text-[10px] font-bold transition whitespace-nowrap ${
+                        showroomAngle === id
+                          ? 'bg-[#f0b43b] text-[#11151c]'
+                          : 'text-[#b5c0d0] hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {id === 'auto' && <Camera className="h-3 w-3" />}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1 rounded-sm border border-white/12 bg-[#090d14]/82 p-1">
+                  {([
+                    { id: 'all', label: `All (${BIKE_FLEET.length})`, Icon: Trophy },
+                    { id: 'bike', label: 'Bikes (6)', Icon: Bike },
+                    { id: 'car', label: 'Cars (2)', Icon: Car },
+                    { id: 'heavy', label: 'Heavy (4)', Icon: Truck },
+                    { id: 'heli', label: 'Helis (2)', Icon: Fan },
+                    { id: 'plane', label: 'Planes & Jet (3)', Icon: Plane },
+                  ] as const).map(({ id, label, Icon }) => (
                   <button
                     key={id}
                     type="button"
@@ -1197,6 +1362,7 @@ export default function App() {
                     {label}
                   </button>
                 ))}
+                </div>
               </div>
 
               {/* 10-Machine Multi-Class Selector Strip */}
@@ -1233,18 +1399,27 @@ export default function App() {
                           {topSpd}
                         </span>
                       </div>
+                      <VehiclePreviewArt spec={bike} livery={bikeLiv} className="h-11 w-full" />
                       <div className="flex items-center justify-between text-[10px] text-[#9faab9]">
-                        <span className="flex items-center gap-1">
-                          {vc === 'car' ? (
-                            <Car className="h-3 w-3 text-[#7ec3ff]" />
+                        <span className="flex items-center gap-1 truncate">
+                          {vc === 'jet' ? (
+                            <Rocket className="h-3 w-3 shrink-0 text-[#ff877a]" />
+                          ) : vc === 'heli' ? (
+                            <Fan className="h-3 w-3 shrink-0 text-[#7ef2c2]" />
+                          ) : vc === 'plane' ? (
+                            <Plane className="h-3 w-3 shrink-0 text-[#7dd8ff]" />
+                          ) : vc === 'bus' ? (
+                            <Bus className="h-3 w-3 shrink-0 text-[#65e0a8]" />
+                          ) : vc === 'car' ? (
+                            <Car className="h-3 w-3 shrink-0 text-[#7ec3ff]" />
                           ) : vc === 'suv' || vc === 'truck' ? (
-                            <Truck className="h-3 w-3 text-[#f0b43b]" />
+                            <Truck className="h-3 w-3 shrink-0 text-[#f0b43b]" />
                           ) : (
-                            <Bike className="h-3 w-3 text-[#e0e6f0]" />
+                            <Bike className="h-3 w-3 shrink-0 text-[#e0e6f0]" />
                           )}
-                          {bike.badge}
+                          <span className="truncate">{bike.badge}</span>
                         </span>
-                        <span>km/h</span>
+                        <span className="shrink-0">km/h</span>
                       </div>
                       <div className="mt-0.5 h-[3px] w-full overflow-hidden rounded-full bg-white/12">
                         <div
@@ -1268,6 +1443,29 @@ export default function App() {
                     <Play className="h-4 w-4 fill-current" />
                     RACE NOW
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartFreeRoam}
+                  className="font-display flex -skew-x-6 items-center gap-2 rounded-sm border border-[#4ec898]/70 bg-[#0d241c]/92 px-6 py-2.5 text-lg font-black italic tracking-[0.05em] text-[#7ef2c2] shadow-[0_6px_22px_rgba(32,168,112,0.28)] transition hover:border-[#7ef2c2] hover:bg-[#14362a] active:scale-95 whitespace-nowrap shrink-0"
+                >
+                  <span className="flex skew-x-6 items-center gap-1.5">
+                    <Compass className="h-4 w-4" />
+                    FREE ROAM
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGarageOpen(false);
+                    setTourOpen(false);
+                    setCloudOpen(false);
+                    engineRef.current?.spawnAtAirport();
+                  }}
+                  className="flex items-center gap-2 rounded-sm border border-[#63b6ff]/60 bg-[#0d1c2e]/92 px-4 py-2.5 text-xs font-bold tracking-wide text-[#9cd4ff] transition hover:border-[#9cd4ff] hover:bg-[#142d4a] whitespace-nowrap shrink-0"
+                >
+                  <Plane className="h-4 w-4" />
+                  Airport
                 </button>
                 <button
                   type="button"
@@ -1322,7 +1520,7 @@ export default function App() {
               </div>
 
               <p className="text-[11px] font-medium text-white/65">
-                WASD Drive · Shift Nitro · B Turbo · T Slow-Mo · Q Wheelie · E Horn · C Cam · M Map
+                WASD Drive/Fly · Shift Nitro · B Turbo · Q Climb/Wheelie · F Descend · G Airport · X Hazard · K Pay Fine · E Horn · T Slow-Mo · C Cam · M Map
               </p>
             </div>
           )}
@@ -1436,6 +1634,8 @@ export default function App() {
 
                 {/* Live Condition Alerts */}
                 {(hud.yakAhead ||
+                  hud.freeRoam ||
+                  hud.activeSignalState ||
                   hud.drafting ||
                   hud.drifting ||
                   hud.airborne ||
@@ -1443,6 +1643,34 @@ export default function App() {
                   hud.wetness > 0.3 ||
                   Math.abs(hud.crosswindPush) > 0.35) && (
                   <div className="flex flex-wrap gap-1.5">
+                    {hud.freeRoam && (
+                      <span className="flex items-center gap-1 rounded-sm border border-[#4ec898]/80 bg-[#0d241c]/95 px-2 py-0.5 text-[10px] font-extrabold text-[#7ef2c2]">
+                        <Compass className="h-3 w-3" />
+                        Open World · {hud.discoveredCount}/{hud.totalLandmarks} Beacons
+                      </span>
+                    )}
+                    {hud.activeSignalState && (
+                      <span
+                        className={`flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                          hud.activeSignalState === 'red'
+                            ? 'animate-pulse border-[#ff4238] bg-[#2f0c0b]/95 text-[#ff9b95]'
+                            : hud.activeSignalState === 'amber'
+                            ? 'border-[#ffbd2e] bg-[#2d2108]/95 text-[#ffe190]'
+                            : 'border-[#2ad66f] bg-[#0c2918]/95 text-[#98f2bc]'
+                        }`}
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            hud.activeSignalState === 'red'
+                              ? 'bg-[#ff3b30]'
+                              : hud.activeSignalState === 'amber'
+                              ? 'bg-[#ffb31a]'
+                              : 'bg-[#1ee86a]'
+                          }`}
+                        />
+                        Signal: {hud.activeSignalState}
+                      </span>
+                    )}
                     {hud.yakAhead && (
                       <span className="animate-climb-pulse flex items-center gap-1 rounded-sm border border-[#e09d2c] bg-[#2b1d0b]/95 px-2 py-0.5 text-[10px] font-extrabold text-[#ffd77a]">
                         <AlertTriangle className="h-3 w-3" />
@@ -1481,10 +1709,57 @@ export default function App() {
                     )}
                   </div>
                 )}
+
+                {/* Landmark Discovery Toast */}
+                {hud.lastDiscoveryName && (
+                  <div className="w-fit rounded-sm border border-[#f0b43b] bg-[#1e180a]/95 px-3 py-1.5 shadow-lg">
+                    <div className="text-[9px] font-black uppercase tracking-[0.16em] text-[#ffd466]">
+                      Landmark Discovered · +150 CR
+                    </div>
+                    <div className="font-display text-sm font-extrabold italic text-white">
+                      {hud.lastDiscoveryName}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {/* Top-Right: Broadcast Chronometer + Compact Quick Strip */}
+              {/* Top-Right: GTA5 Wanted Stars + Broadcast Chronometer + Compact Quick Strip */}
               <div className="flex flex-col items-end gap-1.5">
+                {hud.wantedLevel > 0 && (
+                  <div className="pointer-events-auto flex flex-col items-end gap-1">
+                    <div className="flex items-center gap-1 rounded-sm border border-[#e6392e] bg-[#160d14]/94 px-3 py-1 shadow-[0_0_18px_rgba(230,57,46,0.45)]">
+                      <ShieldAlert className="mr-1 h-4 w-4 animate-pulse text-[#5aa8ff]" />
+                      {Array.from({ length: 5 }).map((_, i) => (
+                        <Star
+                          key={i}
+                          className={`h-4 w-4 ${
+                            i < hud.wantedLevel
+                              ? 'animate-pulse fill-[#ffd447] text-[#ffd447]'
+                              : 'text-white/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    {hud.lastCitation && (
+                      <div className="rounded-sm border border-[#5aa8ff]/60 bg-[#0d1424]/95 px-3 py-1.5 text-right shadow-xl">
+                        <div className="text-[10px] font-black tracking-wide text-[#ff8780]">
+                          {hud.lastCitation.code} · {hud.lastCitation.title}
+                        </div>
+                        <div className="text-[10px] text-[#cfe0ff]">
+                          {hud.lastCitation.titleNe} · Fine: {hud.fineTotalCr} CR
+                        </div>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handlePayFine}
+                      className="rounded-sm border border-[#f0b43b] bg-[#2a1f0a]/95 px-2.5 py-1 text-[10px] font-black text-[#ffd978] transition hover:bg-[#3e2d0e]"
+                    >
+                      PAY FINE ({hud.fineTotalCr} CR) · [K]
+                    </button>
+                  </div>
+                )}
+
                 <div className="rounded-sm border border-white/12 bg-[#090d14]/84 px-3.5 py-2 text-right shadow-xl">
                   <div className="font-mono-num text-2xl font-extrabold leading-none text-white">
                     {formatTime(hud.raceTimeSec)}
@@ -1502,16 +1777,53 @@ export default function App() {
                   </svg>
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.cycleCamera()}
-                    title="Switch Camera (C)"
-                    className="flex h-8 items-center gap-1 rounded-sm border border-white/14 bg-[#090d14]/86 px-2.5 text-[11px] font-bold text-[#dce3ee] hover:border-[#f0b43b] hover:text-white whitespace-nowrap"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                    <span className="capitalize">{hud.cameraMode}</span>
-                  </button>
+                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
+                  <div className="flex h-8 items-center gap-0.5 rounded-sm border border-white/14 bg-[#090d14]/86 p-0.5">
+                    {([
+                      { id: 'en', label: 'EN' },
+                      { id: 'ne', label: 'ने' },
+                      { id: 'both', label: 'Both' },
+                      { id: 'off', label: 'Off' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSetVoiceLang(opt.id)}
+                        title={`Voice: ${opt.label}`}
+                        className={`rounded-[2px] px-1.5 py-1 text-[10px] font-bold transition ${
+                          voiceLang === opt.id
+                            ? 'bg-[#f0b43b] text-[#11151c]'
+                            : 'text-[#aebbd0] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex h-8 items-center gap-0.5 rounded-sm border border-white/14 bg-[#090d14]/86 p-0.5">
+                    {([
+                      { id: 'chase', label: 'Chase' },
+                      { id: 'close', label: 'Close' },
+                      { id: 'hood', label: 'Hood' },
+                      { id: 'cockpit', label: 'In' },
+                      { id: 'front', label: 'Front' },
+                      { id: 'lookback', label: 'Rear' },
+                    ] as Array<{ id: CameraMode; label: string }>).map((cam) => (
+                      <button
+                        key={cam.id}
+                        type="button"
+                        onClick={() => engineRef.current?.setCameraMode(cam.id)}
+                        title={`Camera: ${cam.label} (C cycles · V rear)`}
+                        className={`rounded-[2px] px-1.5 py-1 text-[10px] font-bold transition whitespace-nowrap ${
+                          hud.cameraMode === cam.id
+                            ? 'bg-[#f0b43b] text-[#11151c]'
+                            : 'text-[#b5c0d0] hover:text-white'
+                        }`}
+                      >
+                        {cam.label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={() => engineRef.current?.toggleSlowMo()}
@@ -1524,6 +1836,28 @@ export default function App() {
                   >
                     <Timer className="h-3.5 w-3.5" />
                     Slo-Mo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.spawnAtAirport()}
+                    title="Jump to Airport & Helipads (G)"
+                    className="flex h-8 items-center gap-1 rounded-sm border border-[#63b6ff]/55 bg-[#0d1c2e]/88 px-2 text-[10px] font-bold text-[#9cd4ff] hover:border-[#9cd4ff] whitespace-nowrap"
+                  >
+                    <Plane className="h-3.5 w-3.5" />
+                    Airport
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.toggleOnFoot()}
+                    title="Step Out & Walk Anywhere (U)"
+                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
+                      hud.onFoot
+                        ? 'border-[#4ade80] bg-[#10301c]/92 text-[#86efac]'
+                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#4ade80]'
+                    }`}
+                  >
+                    <Footprints className="h-3.5 w-3.5" />
+                    {hud.onFoot ? 'Drive (U)' : 'Walk (U)'}
                   </button>
                   <button
                     type="button"
@@ -1549,6 +1883,28 @@ export default function App() {
                   >
                     {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                   </button>
+                  <div className="flex h-8 items-center gap-1 rounded-sm border border-white/14 bg-[#090d14]/86 px-1.5" title="Nepali Cultural & Regional Folk Music Radio (Original copyright-safe melodies)">
+                    <Music className="h-3 w-3 text-[#f0b43b] shrink-0" />
+                    <select
+                      aria-label="Nepali Folk Music Station"
+                      value={musicTrack}
+                      onChange={(e) => {
+                        const tr = e.target.value as MusicTrack;
+                        setMusicTrack(tr);
+                        engineRef.current?.setMusicTrack(tr);
+                      }}
+                      className="bg-transparent text-[10px] font-bold text-[#dce3ee] outline-none cursor-pointer pr-0.5"
+                    >
+                      <option value="off" className="bg-[#0e141f] text-white">Off</option>
+                      <option value="bansuri" className="bg-[#0e141f] text-white">Bansuri</option>
+                      <option value="selo" className="bg-[#0e141f] text-white">Tamang Selo</option>
+                      <option value="dhime" className="bg-[#0e141f] text-white">Newari Dhime</option>
+                      <option value="tharu" className="bg-[#0e141f] text-white">Tharu Dhol</option>
+                      <option value="sherpa" className="bg-[#0e141f] text-white">Sherpa Chime</option>
+                      <option value="dohori" className="bg-[#0e141f] text-white">Lok Dohori</option>
+                      <option value="thamel" className="bg-[#0e141f] text-white">Thamel Folk</option>
+                    </select>
+                  </div>
                   <button
                     type="button"
                     onClick={() => engineRef.current?.togglePause()}
@@ -1559,6 +1915,42 @@ export default function App() {
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Contextual Open-World Proximity Prompts (Airport Hangar Switcher, On-Foot Vehicle & Roadside Nepali Shops) */}
+          {hud.phase === 'racing' && !hudHidden && (hud.onFoot || hud.nearAirportHangar || hud.nearbyShop) && (
+            <div className="pointer-events-auto absolute bottom-32 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2">
+              {hud.onFoot && (
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.toggleOnFoot()}
+                  className="flex items-center gap-2 rounded-sm border border-[#4ade80] bg-[#0e2618]/94 px-4 py-2 text-xs font-extrabold text-[#a7f3d0] shadow-[0_8px_28px_rgba(34,197,94,0.38)] transition hover:bg-[#163824]"
+                >
+                  <Footprints className="h-4 w-4 text-[#4ade80]" />
+                  {hud.nearParkedVehicle ? 'Enter Parked Vehicle (U)' : 'Return to Vehicle (U)'}
+                </button>
+              )}
+              {hud.nearAirportHangar && (
+                <button
+                  type="button"
+                  onClick={() => setHangarOpen(true)}
+                  className="flex items-center gap-2 rounded-sm border border-[#63b6ff] bg-[#0c1e33]/94 px-4 py-2 text-xs font-extrabold text-[#b8e2ff] shadow-[0_8px_28px_rgba(32,128,220,0.45)] transition hover:bg-[#143050]"
+                >
+                  <Plane className="h-4 w-4 text-[#63b6ff]" />
+                  Switch Aircraft / Vehicle at Hangar
+                </button>
+              )}
+              {hud.nearbyShop && (
+                <button
+                  type="button"
+                  onClick={() => setShopOpen(true)}
+                  className="flex items-center gap-2 rounded-sm border border-[#f0b43b] bg-[#241a0a]/94 px-4 py-2 text-xs font-extrabold text-[#ffe08a] shadow-[0_8px_28px_rgba(240,180,59,0.4)] transition hover:bg-[#382910]"
+                >
+                  <ShoppingBag className="h-4 w-4 text-[#f0b43b]" />
+                  {hud.nearbyShop.kind === 'fuel' ? 'Refuel at' : 'Visit'} {hud.nearbyShop.name}
+                </button>
+              )}
             </div>
           )}
 
@@ -1602,6 +1994,13 @@ export default function App() {
                     />
                   ))}
                 </svg>
+                <div className="mt-1 flex items-center justify-between gap-1 border-t border-white/10 pt-1 text-[9px] font-bold text-[#9cd4ff]">
+                  <span className="flex items-center gap-0.5 font-mono-num">
+                    <Navigation className="h-2.5 w-2.5 text-[#4ade80]" />
+                    {hud.gpsLat.toFixed(3)}°N {hud.gpsLng.toFixed(3)}°E
+                  </span>
+                  <span className="font-mono-num text-[#f0b43b]">{hud.headingDeg}°</span>
+                </div>
               </div>
             ) : (
               <div />
@@ -1654,22 +2053,82 @@ export default function App() {
                         />
                       </svg>
                       <div className="pb-1 text-center">
+                        <div className="mb-0.5 flex items-center justify-center gap-2">
+                          <ArrowLeft
+                            className={`h-3.5 w-3.5 transition ${
+                              hud.turnSignal === 'left' || hud.turnSignal === 'hazard'
+                                ? 'animate-pulse text-[#ffb31a] drop-shadow-[0_0_6px_rgba(255,179,26,0.9)]'
+                                : 'text-white/15'
+                            }`}
+                          />
+                          <ArrowRight
+                            className={`h-3.5 w-3.5 transition ${
+                              hud.turnSignal === 'right' || hud.turnSignal === 'hazard'
+                                ? 'animate-pulse text-[#ffb31a] drop-shadow-[0_0_6px_rgba(255,179,26,0.9)]'
+                                : 'text-white/15'
+                            }`}
+                          />
+                        </div>
                         <div className="font-display text-4xl font-black italic leading-none tabular-nums text-white">
                           {hud.speedKmh}
                         </div>
                         <div className="mt-0.5 text-[9px] font-bold tracking-[0.18em] text-white/55">
-                          KM/H
+                          {hud.onFoot
+                            ? 'WALK KM/H'
+                            : hud.vehicleClass === 'plane' ||
+                              hud.vehicleClass === 'heli' ||
+                              hud.vehicleClass === 'jet'
+                            ? `ALT ${hud.altitudeAglM}M`
+                            : 'KM/H'}
                         </div>
                       </div>
                     </div>
 
-                    {/* Gear Indicator */}
-                    <div className="flex h-12 w-11 flex-col items-center justify-center rounded-sm border border-[#f0b43b]/45 bg-[#1b1710]">
-                      <span className="text-[8px] font-bold tracking-wider text-[#f0b43b]/80">GEAR</span>
-                      <span className="font-display text-2xl font-black italic leading-none tabular-nums text-[#f0b43b]">
-                        {hud.gear}
-                      </span>
-                    </div>
+                    {/* Gear Indicator (or Flight Climb/Descend controls for Plane, Helicopter & Fighter Jet) */}
+                    {hud.vehicleClass === 'plane' ||
+                    hud.vehicleClass === 'heli' ||
+                    hud.vehicleClass === 'jet' ? (
+                      <div className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => engineRef.current?.toggleTakeoffLand()}
+                          className={`rounded-sm border px-2 py-1 text-[9px] font-extrabold transition ${
+                            hud.altitudeAglM > 2
+                              ? 'border-[#f0b43b]/70 bg-[#2d210b] text-[#ffd77a] hover:bg-[#3f2e0f]'
+                              : 'border-[#4ec898]/70 bg-[#0d241c] text-[#7ef2c2] hover:bg-[#14362a]'
+                          }`}
+                        >
+                          {hud.altitudeAglM > 2 ? 'LAND' : 'TAKEOFF'}
+                        </button>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onPointerDown={() => engineRef.current?.setTouchFlight('climb', true)}
+                            onPointerUp={() => engineRef.current?.setTouchFlight('climb', false)}
+                            onPointerLeave={() => engineRef.current?.setTouchFlight('climb', false)}
+                            className="rounded-sm border border-[#63b6ff]/60 bg-[#10263a] px-1.5 py-0.5 text-[9px] font-extrabold text-[#a8dcff] hover:bg-[#183856]"
+                          >
+                            Q↑
+                          </button>
+                          <button
+                            type="button"
+                            onPointerDown={() => engineRef.current?.setTouchFlight('descend', true)}
+                            onPointerUp={() => engineRef.current?.setTouchFlight('descend', false)}
+                            onPointerLeave={() => engineRef.current?.setTouchFlight('descend', false)}
+                            className="rounded-sm border border-[#f0b43b]/55 bg-[#241c0d] px-1.5 py-0.5 text-[9px] font-extrabold text-[#ffd77a] hover:bg-[#382b12]"
+                          >
+                            F↓
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex h-12 w-11 flex-col items-center justify-center rounded-sm border border-[#f0b43b]/45 bg-[#1b1710]">
+                        <span className="text-[8px] font-bold tracking-wider text-[#f0b43b]/80">GEAR</span>
+                        <span className="font-display text-2xl font-black italic leading-none tabular-nums text-[#f0b43b]">
+                          {hud.gear}
+                        </span>
+                      </div>
+                    )}
 
                     {/* Holdable Nitro & Twin-Stage Turbo Stack */}
                     <div className="flex flex-col gap-1.5">
@@ -2355,7 +2814,164 @@ export default function App() {
         records={records}
         weatherOverride={weatherOverride}
         onChangeWeatherOverride={handleChangeWeatherOverride}
+        playerGps={
+          hud.phase === 'racing' || hud.phase === 'paused'
+            ? {
+                lat: hud.gpsLat,
+                lng: hud.gpsLng,
+                headingDeg: hud.headingDeg,
+                onFoot: hud.onFoot,
+              }
+            : null
+        }
       />
+
+      {/* ============================ AIRPORT HANGAR LIVE VEHICLE SWITCHER ============================ */}
+      {hangarOpen && hud.phase === 'racing' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-sm border border-[#63b6ff]/50 bg-[#0d1420] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 bg-[#132033] px-4 py-3">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#7dd8ff]">
+                  Airport Hangar &amp; Helipads
+                </div>
+                <h3 className="text-base font-black text-white">
+                  Switch Plane, Helicopter, Jet or Vehicle Live
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHangarOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/15 bg-black/30 text-white hover:border-[#63b6ff]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="apex-scroll grid grid-cols-2 gap-2 overflow-y-auto p-3 sm:grid-cols-3">
+              {BIKE_FLEET.map((v) => {
+                const liv = garage.liveries[v.id] ?? DEFAULT_LIVERIES[v.id];
+                const upg = garage.upgrades[v.id] ?? { engine: 0, handling: 0, nitro: 0 };
+                const isCur = selectedBike.id === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBike(v);
+                      engineRef.current?.switchVehicleLive(v, liv, upg);
+                      setHangarOpen(false);
+                    }}
+                    className={`flex flex-col gap-1 rounded-sm border p-2 text-left transition ${
+                      isCur
+                        ? 'border-[#f0b43b] bg-[#211a0d]'
+                        : 'border-white/12 bg-[#141c29] hover:border-[#63b6ff]'
+                    }`}
+                  >
+                    <VehiclePreviewArt spec={v} livery={liv} className="h-11 w-full" />
+                    <div className="truncate text-xs font-extrabold text-white">{v.name}</div>
+                    <div className="flex items-center justify-between text-[10px] text-[#9fb1c9]">
+                      <span className="truncate">{v.badge}</span>
+                      <span className="font-mono-num text-[#f0b43b]">{v.topSpeedKmh}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================ INTERACTIVE NEPALI ROADSIDE SHOP ============================ */}
+      {shopOpen && hud.nearbyShop && hud.phase === 'racing' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div className="w-full max-w-md overflow-hidden rounded-sm border border-[#f0b43b]/60 bg-[#14110b] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-white/10 bg-[#231a0c] px-4 py-3">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#ffd466]">
+                  {hud.nearbyShop.subtitle}
+                </div>
+                <h3 className="text-base font-black text-white">{hud.nearbyShop.name}</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono-num text-xs font-bold text-[#ffd466]">
+                  {garage.credits.toLocaleString()} CR
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShopOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/15 bg-black/30 text-white hover:border-[#f0b43b]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="space-y-2 p-3">
+              {([
+                {
+                  id: 'chiya',
+                  title: hud.nearbyShop.kind === 'fuel' ? 'Full Petrol / Diesel & Nitro Tank' : 'Himalayan Masala Chiya & Java Espresso',
+                  desc: 'Instantly refills 100% Nitro & Twin-Turbo reserves',
+                  cost: 25,
+                  kind: 'refill' as const,
+                  en: 'Refilled and energized! Ready to roll.',
+                  ne: 'ट्याङ्की फुल भयो! अब अगाडि बढ्नुहोस्।',
+                },
+                {
+                  id: 'momo',
+                  title: 'Hot Everest Momo Plate & Apple Pie',
+                  desc: 'Refills Nitro + triggers a burst of highway turbo speed',
+                  cost: 60,
+                  kind: 'boost' as const,
+                  en: 'Delicious! Turbo boost activated.',
+                  ne: 'मीठो म:म! टर्बो स्पिड सुरु भयो।',
+                },
+                {
+                  id: 'khata',
+                  title: 'Thamel Trekking Kit & Blessing Khata',
+                  desc: 'Full Nitro/Turbo refill + clears police wanted stars',
+                  cost: 95,
+                  kind: 'bless' as const,
+                  en: 'Safe travels across Nepal! All fines cleared.',
+                  ne: 'शुभ यात्रा! सबै जरिवाना माफ भयो।',
+                },
+              ]).map((item) => {
+                const canAfford = garage.credits >= item.cost;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 rounded-sm border border-white/12 bg-[#1c160e] p-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-white">{item.title}</div>
+                      <div className="text-[10px] text-[#c7b99b]">{item.desc}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => {
+                        setGarage((g) => {
+                          const next = { ...g, credits: Math.max(0, g.credits - item.cost) };
+                          saveGarage(next);
+                          return next;
+                        });
+                        engineRef.current?.applyShopPurchaseEffect(item.kind, item.en, item.ne);
+                        setShopOpen(false);
+                      }}
+                      className={`shrink-0 rounded-sm px-3 py-1.5 text-[11px] font-black transition ${
+                        canAfford
+                          ? 'bg-[#f0b43b] text-[#141009] hover:bg-[#ffd066]'
+                          : 'cursor-not-allowed bg-white/10 text-white/35'
+                      }`}
+                    >
+                      Buy · {item.cost} CR
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

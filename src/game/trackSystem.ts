@@ -19,6 +19,15 @@ import {
   type NepalRegionProfile,
 } from './nepalHeritage';
 import { createNepalVillager, type AnimatedVillager } from './nepalPeople';
+import { buildTrafficSignal, type TrafficSignalRig } from './nepalTrafficAndPolice';
+import { buildNepalAirport, type AirportRig } from './nepalAirport';
+import { buildHimalayanBirds, type FlyingBird } from './himalayanBirds';
+import {
+  buildDetailedNepalHouse,
+  buildNepalPetrolPump,
+  buildNepalShop,
+  REAL_NEPAL_SHOPS,
+} from './nepalVillageAndShops';
 
 export interface OpenWorldLandmark {
   id: string;
@@ -76,6 +85,10 @@ export interface BuiltTrack {
   wildlife: AnimatedAnimal[];
   people: AnimatedVillager[];
   landmarks: OpenWorldLandmark[];
+  trafficSignals: TrafficSignalRig[];
+  airport: AirportRig;
+  shops: Array<{ id: string; name: string; subtitle: string; position: THREE.Vector3; kind: 'shop' | 'fuel' }>;
+  birds: FlyingBird[];
   groundHeightAt: (x: number, z: number) => number;
   minimapPath: string;
   projectToMinimap: (worldX: number, worldZ: number) => { x: number; y: number };
@@ -335,24 +348,27 @@ function createSuspensionBridge(): THREE.Group {
   return g;
 }
 
-/** High-resolution ridged Himalayan rocky mountain massif ring with alpine shadow/snow contrast. */
+/** Lush, photoreal-inspired Himalayan massif ring with dense evergreen skirts, alpine meadows, sunlit granite ridges & crisp snow caps. */
 function createHimalayanMassifRing(
   biome: TerrainBiome,
   rand: () => number
 ): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } {
-  const segsR = 136;
-  const segsH = 22;
-  const innerR = 450;
-  const outerR = 1140;
+  const segsR = 160;
+  const segsH = 26;
+  const innerR = 435;
+  const outerR = 1180;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const baseRock = new THREE.Color(biome === 'himalaya' ? 0x3b4450 : biome === 'terai' ? 0x4f5a4a : 0x3c483f);
-  const midCliff = new THREE.Color(biome === 'himalaya' ? 0x626b78 : 0x5c635f);
-  const ridgeShadow = new THREE.Color(biome === 'himalaya' ? 0x2a3444 : 0x2e3b34);
-  const snowCol = new THREE.Color(0xeef4fa);
-  const mossCol = new THREE.Color(biome === 'terai' ? 0x445834 : 0x2e4231);
+  const deepForest = new THREE.Color(biome === 'terai' ? 0x264b21 : 0x1b3a28);
+  const lushPine = new THREE.Color(biome === 'terai' ? 0x35642a : 0x274f32);
+  const alpineMeadow = new THREE.Color(biome === 'himalaya' ? 0x456338 : 0x4f7337);
+  const sunlitGranite = new THREE.Color(biome === 'himalaya' ? 0x7c828c : 0x6f7368);
+  const midCliff = new THREE.Color(biome === 'himalaya' ? 0x525a66 : 0x4f584c);
+  const ridgeShadow = new THREE.Color(biome === 'himalaya' ? 0x253140 : 0x26352d);
+  const snowCol = new THREE.Color(0xf1f6fb);
+  const glacierCol = new THREE.Color(0xc5d8ea);
   const cTmp = new THREE.Color();
 
   const phaseA = rand() * Math.PI * 2;
@@ -364,33 +380,47 @@ function createHimalayanMassifRing(
     const radius = THREE.MathUtils.lerp(innerR, outerR, t);
     for (let ia = 0; ia <= segsR; ia++) {
       const a = (ia / segsR) * Math.PI * 2;
-      // Ridged multifractal profile produces sharp dramatic Himalayan peaks instead of smooth mounds
+      // Layered ridged multifractal peaks with natural valleys & lush foothill skirts
       const r1 = 1 - Math.abs(Math.sin(a * 5.5 + phaseA + t * 0.9));
       const r2 = 1 - Math.abs(Math.cos(a * 11 + phaseB - t * 1.4));
       const r3 = 1 - Math.abs(Math.sin(a * 23 + phaseC + t * 3.1));
+      const valley = Math.sin(a * 3.0 - phaseA) * 0.14;
       const ridged = Math.pow(r1, 1.55) * 0.58 + Math.pow(r2, 1.7) * 0.34 + r3 * 0.14;
-      const crag = Math.sin(a * 37 + t * 12) * 0.08 + Math.cos(a * 29 - t * 9) * 0.06;
-      const maxH = biome === 'himalaya' ? 390 : biome === 'hills' ? 250 : 108;
-      const profile = Math.pow(Math.sin(t * Math.PI * 0.9), 0.85);
+      const crag = Math.sin(a * 39 + t * 13) * 0.08 + Math.cos(a * 31 - t * 9) * 0.06;
+      const maxH = biome === 'himalaya' ? 405 : biome === 'hills' ? 265 : 122;
+      const profile = Math.pow(Math.sin(t * Math.PI * 0.92), 0.88);
       const y =
-        -22 +
-        profile * maxH * (0.34 + ridged * 0.92 + crag) *
-          (t > 0.07 ? 1 : t / 0.07);
+        -24 +
+        profile * maxH * (0.36 + ridged * 0.9 + crag + valley) *
+          (t > 0.06 ? 1 : t / 0.06);
 
       const x = Math.cos(a) * radius;
       const z = Math.sin(a) * radius;
       positions.push(x, y, z);
 
-      const snowLine = biome === 'himalaya' ? 112 : biome === 'hills' ? 128 : 92;
-      const snowBlend = THREE.MathUtils.clamp((y - snowLine + r2 * 30 - r3 * 16) / 48, 0, 1);
-      if (y < 32) {
-        cTmp.copy(mossCol).lerp(baseRock, Math.max(0, y / 32));
+      // Rich vegetation stratification: deep forest -> lush pine -> alpine meadow -> granite cliffs -> glacier/snow
+      const forestNoise = Math.sin(a * 19 + t * 11) * 16 + Math.cos(a * 27 - t * 7) * 10;
+      const treeLine = (biome === 'himalaya' ? 105 : biome === 'hills' ? 128 : 96) + forestNoise;
+      const snowLine = (biome === 'himalaya' ? 142 : biome === 'hills' ? 168 : 115) + r2 * 26 - r3 * 16;
+
+      if (y < treeLine * 0.52) {
+        cTmp.copy(deepForest).lerp(lushPine, THREE.MathUtils.clamp((y + 12) / (treeLine * 0.52), 0, 1));
+      } else if (y < treeLine) {
+        const mMix = THREE.MathUtils.clamp((y - treeLine * 0.52) / (treeLine * 0.48), 0, 1);
+        cTmp.copy(lushPine).lerp(alpineMeadow, mMix);
+        // Subtle exposed rock ribs on steeper ridges
+        if (r1 > 0.78) cTmp.lerp(midCliff, (r1 - 0.78) * 1.9);
       } else {
-        const rockMix = THREE.MathUtils.clamp((y - 32) / 90, 0, 1);
-        cTmp.copy(r3 < 0.38 ? ridgeShadow : baseRock).lerp(midCliff, rockMix * 0.72);
+        const rockMix = THREE.MathUtils.clamp((y - treeLine) / 65, 0, 1);
+        const shadeCol = r3 < 0.36 ? ridgeShadow : midCliff;
+        cTmp.copy(alpineMeadow).lerp(shadeCol, Math.min(1, rockMix * 1.15));
+        if (r2 > 0.55) cTmp.lerp(sunlitGranite, (r2 - 0.55) * 1.6);
       }
-      if (biome !== 'terai' || y > 70) {
-        cTmp.lerp(snowCol, snowBlend * (biome === 'himalaya' ? 0.97 : 0.85));
+
+      if (biome !== 'terai' || y > 88) {
+        const snowBlend = THREE.MathUtils.clamp((y - snowLine) / 46, 0, 1);
+        const snowTarget = r3 < 0.28 ? glacierCol : snowCol;
+        cTmp.lerp(snowTarget, snowBlend * (biome === 'himalaya' ? 0.96 : 0.86));
       }
       colors.push(cTmp.r, cTmp.g, cTmp.b);
     }
@@ -412,9 +442,9 @@ function createHimalayanMassifRing(
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.88,
-    metalness: 0.06,
-    flatShading: true,
+    roughness: 0.9,
+    metalness: 0.04,
+    flatShading: false,
   });
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -425,7 +455,8 @@ export function buildTrack(
   stage: RaceStage,
   maxAnisotropy: number,
   wetness: number,
-  routeMetrics?: RouteMetrics | null
+  routeMetrics?: RouteMetrics | null,
+  shadowTex?: THREE.CanvasTexture
 ): BuiltTrack {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -433,6 +464,7 @@ export function buildTrack(
   const biome: TerrainBiome = stage.biome;
   const regionProfile = resolveNepalRegion(stage.originId, stage.destinationId, biome);
   const wildlife: AnimatedAnimal[] = [];
+  const people: AnimatedVillager[] = [];
   const roadWidth = 14.0;
   const halfWidth = roadWidth / 2;
   const isSprint = stage.mode === 'sprint';
@@ -722,7 +754,43 @@ export function buildTrack(
     const p = samples[i].position;
     roadPts.push({ x: p.x, y: p.y, z: p.z });
   }
+  // Choose a clear flat site beside the highway for the Nepal International Airport & Helipad Hub
+  let airportX = 185;
+  let airportZ = -95;
+  let airportBaseY = 0;
+  let bestAirportScore = -1;
+  for (let ai = 0; ai < 18; ai++) {
+    const ang = (ai / 18) * Math.PI * 2;
+    const rad = 195;
+    const cx = Math.cos(ang) * rad;
+    const cz = Math.sin(ang) * rad;
+    let minD2 = Infinity;
+    let nearY = 0;
+    for (let j = 0; j < roadPts.length; j++) {
+      const rp = roadPts[j];
+      const d2 = (cx - rp.x) ** 2 + (cz - rp.z) ** 2;
+      if (d2 < minD2) {
+        minD2 = d2;
+        nearY = rp.y;
+      }
+    }
+    const minD = Math.sqrt(minD2);
+    if (minD > bestAirportScore && minD < 210) {
+      bestAirportScore = minD;
+      airportX = cx;
+      airportZ = cz;
+      airportBaseY = nearY;
+    }
+  }
+  const isInsideAirportPad = (x: number, z: number, padMargin = 18) =>
+    Math.abs(x - airportX) < 62 + padMargin && Math.abs(z - airportZ) < 126 + padMargin;
+
   const groundHeightAt = (x: number, z: number): number => {
+    const dxA = Math.abs(x - airportX);
+    const dzA = Math.abs(z - airportZ);
+    if (dxA < 66 && dzA < 134) {
+      return airportBaseY - 0.55;
+    }
     let minD2 = Infinity;
     let nearestY = 0;
     for (let j = 0; j < roadPts.length; j++) {
@@ -750,10 +818,18 @@ export function buildTrack(
     const ripple =
       Math.sin(x * 0.011) * Math.cos(z * 0.013) * (biome === 'terai' ? 2.2 : 9.5) +
       Math.sin(x * 0.026 + z * 0.02) * (biome === 'terai' ? 0.7 : 3.8);
-    return baseRoadFloor + smooth * (mountainRise + ripple - (biome === 'terai' ? 0.8 : 2.5));
+    const rawH = baseRoadFloor + smooth * (mountainRise + ripple - (biome === 'terai' ? 0.8 : 2.5));
+    // Smooth blend into the lowered airport tarmac skirt so zero cliffs poke through
+    const airEdge = Math.max(dxA - 66, dzA - 134);
+    if (airEdge < 42) {
+      const bt = Math.max(0, airEdge / 42);
+      const bs = bt * bt * (3 - 2 * bt);
+      return THREE.MathUtils.lerp(airportBaseY - 0.55, rawH, bs);
+    }
+    return rawH;
   };
 
-  const groundGeo = new THREE.PlaneGeometry(2800, 2800, 72, 72);
+  const groundGeo = new THREE.PlaneGeometry(2800, 2800, 128, 128);
   groundGeo.rotateX(-Math.PI / 2);
   const gp = groundGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < gp.count; i++) {
@@ -1104,21 +1180,21 @@ export function buildTrack(
   }
   disposables.push(utilPoleGeo, utilBarGeo, utilMat, wireMat);
 
-  // Lush Location-Specific Evergreen Forests (dense multi-tier Deodar cedars, firs, Sal & undergrowth!)
-  const treeCount = biome === 'himalaya' ? 210 : 320;
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 4.2, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3e2d20, roughness: 0.95 });
+  // Ultra-Lush Dense 3-Band Evergreen Forests (roadside groves + mid-valley + mountain foothill slopes!)
+  const treeCount = biome === 'himalaya' ? 620 : 880;
+  const trunkGeo = new THREE.CylinderGeometry(0.19, 0.36, 4.4, 7);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.95 });
   const canopyGeo =
     biome === 'terai'
-      ? new THREE.IcosahedronGeometry(2.9, 1)
-      : new THREE.ConeGeometry(2.55, 5.4, 8);
+      ? new THREE.IcosahedronGeometry(3.2, 1)
+      : new THREE.ConeGeometry(2.85, 5.8, 8);
   const upperCanopyGeo =
     biome === 'terai'
-      ? new THREE.IcosahedronGeometry(2.05, 1)
-      : new THREE.ConeGeometry(1.7, 4.7, 8);
+      ? new THREE.IcosahedronGeometry(2.25, 1)
+      : new THREE.ConeGeometry(1.9, 5.1, 8);
   const canopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.86,
+    roughness: 0.84,
     flatShading: false,
   });
 
@@ -1129,40 +1205,72 @@ export function buildTrack(
   const topTint = new THREE.Color();
   let placedTrees = 0;
 
-  for (let i = 0; i < treeCount * 2 && placedTrees < treeCount; i++) {
-    const smp = samples[Math.floor(rand() * sampleCount)];
-    const side = rand() > 0.5 ? 1 : -1;
-    const lateral = side * (halfWidth + 7.5 + rand() * 58);
-    const tx = smp.position.x + smp.right.x * lateral;
-    const tz = smp.position.z + smp.right.z * lateral;
+  for (let i = 0; i < treeCount * 3 && placedTrees < treeCount; i++) {
+    let tx = 0;
+    let tz = 0;
+    let isFoothill = false;
+    if (placedTrees < Math.floor(treeCount * 0.42)) {
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
+      const lat = side * (halfWidth + 8.5 + rand() * 62);
+      tx = smp.position.x + smp.right.x * lat;
+      tz = smp.position.z + smp.right.z * lat;
+    } else if (placedTrees < Math.floor(treeCount * 0.72)) {
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
+      isFoothill = true;
+      const lat = side * (halfWidth + 68 + rand() * 145);
+      tx = smp.position.x + smp.right.x * lat;
+      tz = smp.position.z + smp.right.z * lat;
+    } else {
+      // Wide radial forest ring blanketing the entire valley floor & lower mountain slopes!
+      const ang = rand() * Math.PI * 2;
+      const r = 110 + rand() * 340;
+      tx = Math.cos(ang) * r;
+      tz = Math.sin(ang) * r;
+      isFoothill = true;
+    }
+    if (isInsideAirportPad(tx, tz, 14)) continue;
+    // Ensure radial trees never land on the road surface
+    let tooCloseToRoad = false;
+    if (placedTrees >= Math.floor(treeCount * 0.72)) {
+      for (let j = 0; j < roadPts.length; j += 2) {
+        const d2 = (tx - roadPts[j].x) ** 2 + (tz - roadPts[j].z) ** 2;
+        if (d2 < (halfWidth + 11) ** 2) {
+          tooCloseToRoad = true;
+          break;
+        }
+      }
+      if (tooCloseToRoad) continue;
+    }
     const ty = groundHeightAt(tx, tz);
-    const s = 0.8 + rand() * 0.65;
+    const s = (isFoothill ? 1.2 : 0.88) + rand() * 0.85;
 
-    dummy.position.set(tx, ty + 1.9 * s, tz);
+    dummy.position.set(tx, ty + 2.0 * s, tz);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(placedTrees, dummy.matrix);
 
-    dummy.position.set(tx, ty + (biome === 'terai' ? 4.4 : 4.2) * s, tz);
+    dummy.position.set(tx, ty + (biome === 'terai' ? 4.6 : 4.5) * s, tz);
     dummy.updateMatrix();
     canopyInst.setMatrixAt(placedTrees, dummy.matrix);
 
-    dummy.position.set(tx, ty + (biome === 'terai' ? 6.3 : 7.1) * s, tz);
+    dummy.position.set(tx, ty + (biome === 'terai' ? 6.6 : 7.5) * s, tz);
     dummy.rotation.y += 0.45;
     dummy.updateMatrix();
     upperInst.setMatrixAt(placedTrees, dummy.matrix);
 
     if (biome === 'himalaya') {
-      tint.setHex(rand() > 0.2 ? 0x1e4033 : 0x2c4f44);
-      topTint.setHex(rand() > 0.42 ? 0xd8e2ec : 0x285442);
+      tint.setHex(rand() > 0.2 ? 0x1b4230 : 0x28543f);
+      topTint.setHex(rand() > 0.5 ? 0xdbe6f0 : 0x2a5c44);
     } else if (biome === 'terai') {
-      tint.setHex(rand() > 0.3 ? 0x214a22 : 0x33612c);
-      topTint.setHex(rand() > 0.5 ? 0x3e7032 : 0x4d7e39);
+      tint.setHex(rand() > 0.28 ? 0x1e4d1f : 0x2f6529);
+      topTint.setHex(rand() > 0.48 ? 0x3b7631 : 0x4e8539);
     } else {
-      const isRhodo = rand() > 0.88;
-      tint.setHex(isRhodo ? 0x991f31 : rand() > 0.45 ? 0x1f4729 : 0x2d5a34);
-      topTint.setHex(isRhodo ? 0xc22f44 : 0x386e3d);
+      const isRhodo = rand() > 0.87;
+      tint.setHex(isRhodo ? 0x9e1f32 : rand() > 0.42 ? 0x1c4b27 : 0x2b6132);
+      topTint.setHex(isRhodo ? 0xc73046 : 0x3d7841);
     }
     canopyInst.setColorAt(placedTrees, tint);
     upperInst.setColorAt(placedTrees, topTint);
@@ -1177,30 +1285,215 @@ export function buildTrack(
   group.add(trunkInst, canopyInst, upperInst);
   disposables.push(trunkGeo, trunkMat, canopyGeo, upperCanopyGeo, canopyMat);
 
-  // Evergreen roadside shrubs & forest undergrowth clusters for grounded depth
-  const bushCount = 140;
-  const bushGeo = new THREE.DodecahedronGeometry(0.95, 0);
+  // Dense evergreen forest undergrowth & roadside ferns
+  const bushCount = 320;
+  const bushGeo = new THREE.DodecahedronGeometry(1.12, 0);
   const bushMat = new THREE.MeshStandardMaterial({
-    color: biome === 'himalaya' ? 0x2d4a3d : biome === 'terai' ? 0x2d5926 : 0x274f2d,
+    color: biome === 'himalaya' ? 0x28503c : biome === 'terai' ? 0x285c24 : 0x235229,
     roughness: 0.94,
   });
   const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
-  for (let bi = 0; bi < bushCount; bi++) {
+  let bPlaced = 0;
+  for (let bi = 0; bi < bushCount * 2 && bPlaced < bushCount; bi++) {
     const smp = samples[Math.floor(rand() * sampleCount)];
     const side = rand() > 0.5 ? 1 : -1;
-    const lat = side * (halfWidth + 3.2 + rand() * 14);
+    const lat = side * (halfWidth + 3.4 + rand() * 48);
     const bx = smp.position.x + smp.right.x * lat;
     const bz = smp.position.z + smp.right.z * lat;
+    if (isInsideAirportPad(bx, bz, 8)) continue;
     const by = groundHeightAt(bx, bz);
-    dummy.position.set(bx, by + 0.55, bz);
+    dummy.position.set(bx, by + 0.6, bz);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(0.8 + rand() * 0.9, 0.5 + rand() * 0.55, 0.8 + rand() * 0.9);
+    dummy.scale.set(0.9 + rand() * 1.15, 0.55 + rand() * 0.68, 0.9 + rand() * 1.15);
     dummy.updateMatrix();
-    bushInst.setMatrixAt(bi, dummy.matrix);
+    bushInst.setMatrixAt(bPlaced, dummy.matrix);
+    bPlaced++;
   }
+  bushInst.count = bPlaced;
   bushInst.computeBoundingSphere();
   group.add(bushInst);
   disposables.push(bushGeo, bushMat);
+
+  // Instanced mossy Himalayan boulders along embankments & ridges
+  const boulderCount = 80;
+  const boulderGeo = new THREE.DodecahedronGeometry(1.5, 1);
+  const boulderMat = new THREE.MeshStandardMaterial({
+    color: biome === 'himalaya' ? 0x5c646e : 0x525c4d,
+    roughness: 0.92,
+    metalness: 0.05,
+  });
+  const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, boulderCount);
+  let rPlaced = 0;
+  for (let ri = 0; ri < boulderCount * 2 && rPlaced < boulderCount; ri++) {
+    const smp = samples[Math.floor(rand() * sampleCount)];
+    const side = rand() > 0.5 ? 1 : -1;
+    const lat = side * (halfWidth + 6.0 + rand() * 52);
+    const rx = smp.position.x + smp.right.x * lat;
+    const rz = smp.position.z + smp.right.z * lat;
+    if (isInsideAirportPad(rx, rz, 10)) continue;
+    const ry = groundHeightAt(rx, rz);
+    dummy.position.set(rx, ry + 0.45, rz);
+    dummy.rotation.set(rand() * 1.2, rand() * Math.PI * 2, rand() * 1.2);
+    dummy.scale.set(0.8 + rand() * 1.4, 0.55 + rand() * 0.9, 0.8 + rand() * 1.3);
+    dummy.updateMatrix();
+    boulderInst.setMatrixAt(rPlaced, dummy.matrix);
+    rPlaced++;
+  }
+  boulderInst.count = rPlaced;
+  boulderInst.computeBoundingSphere();
+  group.add(boulderInst);
+  disposables.push(boulderGeo, boulderMat);
+
+  // Build Nepal International Airport & Helipad Hub (Runway 02/20, 3 Helipads, ATC Tower, Hangar & Parked Aircraft)
+  let airportShadowTex = shadowTex;
+  if (!airportShadowTex) {
+    const sc = document.createElement('canvas');
+    sc.width = 64;
+    sc.height = 64;
+    const sx = sc.getContext('2d')!;
+    const rg = sx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    rg.addColorStop(0, 'rgba(0,0,0,0.55)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    sx.fillStyle = rg;
+    sx.fillRect(0, 0, 64, 64);
+    airportShadowTex = new THREE.CanvasTexture(sc);
+    disposables.push(airportShadowTex);
+  }
+  const airportCityName = CITY_BY_ID[stage.originId]?.name ?? stage.name;
+  const airport = buildNepalAirport(
+    airportX,
+    airportZ,
+    airportBaseY,
+    airportCityName,
+    airportShadowTex,
+    disposables
+  );
+  group.add(airport.group);
+
+  // Real-Named Nepali Shops, Nepal Oil Petrol Pump & Detailed Newari Houses forming living roadside towns
+  const shops: Array<{ id: string; name: string; subtitle: string; position: THREE.Vector3; kind: 'shop' | 'fuel' }> = [];
+  REAL_NEPAL_SHOPS.forEach((shopSpec, si) => {
+    const frac = 0.08 + (si / REAL_NEPAL_SHOPS.length) * 0.78;
+    const smp = samples[Math.min(sampleCount - 1, Math.floor(sampleCount * frac))];
+    const side = si % 2 === 0 ? 1 : -1;
+    const lat = side * (halfWidth + 13.5);
+    const sx = smp.position.x + smp.right.x * lat;
+    const sz = smp.position.z + smp.right.z * lat;
+    if (isInsideAirportPad(sx, sz, 6)) return;
+    const shop = buildNepalShop(shopSpec, disposables);
+    const sy = groundHeightAt(sx, sz) - 0.1;
+    shop.position.set(sx, sy, sz);
+    // Face directly onto the highway!
+    shop.rotation.y = Math.atan2(-smp.right.x * side, -smp.right.z * side);
+    group.add(shop);
+    shops.push({
+      id: `shop-${si}`,
+      name: shopSpec.name,
+      subtitle: shopSpec.subtitle,
+      position: new THREE.Vector3(sx, sy, sz),
+      kind: 'shop',
+    });
+
+    // Place 2 lively animated villagers outside every shop!
+    for (let vi = 0; vi < 2; vi++) {
+      const villager = createNepalVillager(regionProfile.zone, si * 5 + vi + 30, disposables, vi === 0 ? 'cheer' : 'walk');
+      const vlat = side * (halfWidth + 6.8 + vi * 1.4);
+      const vx = smp.position.x + smp.right.x * vlat + smp.tangent.x * (vi * 3 - 1.5);
+      const vz = smp.position.z + smp.right.z * vlat + smp.tangent.z * (vi * 3 - 1.5);
+      villager.basePos.set(vx, groundHeightAt(vx, vz), vz);
+      villager.walkDir.copy(smp.tangent).normalize();
+      villager.root.position.copy(villager.basePos);
+      villager.root.rotation.y = Math.atan2(-smp.right.x * side, -smp.right.z * side);
+      group.add(villager.root);
+      people.push(villager);
+    }
+  });
+
+  // Nepal Oil Corporation Highway Petrol Pump
+  {
+    const smp = samples[Math.floor(sampleCount * 0.36)];
+    const px = smp.position.x + smp.right.x * (halfWidth + 15.5);
+    const pz = smp.position.z + smp.right.z * (halfWidth + 15.5);
+    if (!isInsideAirportPad(px, pz, 6)) {
+      const pump = buildNepalPetrolPump(disposables);
+      const py = groundHeightAt(px, pz) - 0.08;
+      pump.position.set(px, py, pz);
+      pump.rotation.y = Math.atan2(-smp.right.x, -smp.right.z);
+      group.add(pump);
+      shops.push({
+        id: 'nepal-oil-fuel',
+        name: 'NEPAL OIL CORPORATION',
+        subtitle: 'PETROL · DIESEL · NITRO REFILL',
+        position: new THREE.Vector3(px, py, pz),
+        kind: 'fuel',
+      });
+    }
+  }
+
+  // Soaring Himalayan Bird Flocks (Golden Eagles, Danphe pheasants, Mountain Swifts)
+  const birds = buildHimalayanBirds(26, 260, airportBaseY, disposables);
+  for (const bird of birds) {
+    group.add(bird.root);
+  }
+
+  // 14 Detailed Multi-Story Traditional Newari & Hill Residences clustered around the bazaar zones
+  for (let hi = 0; hi < 14; hi++) {
+    const frac = 0.05 + (hi / 14) * 0.88;
+    const smp = samples[Math.min(sampleCount - 1, Math.floor(sampleCount * frac))];
+    const side = hi % 2 === 0 ? -1 : 1;
+    const lat = side * (halfWidth + 19.5 + (hi % 3) * 6.5);
+    const hx = smp.position.x + smp.right.x * lat;
+    const hz = smp.position.z + smp.right.z * lat;
+    if (isInsideAirportPad(hx, hz, 8)) continue;
+    const house = buildDetailedNepalHouse(hi, disposables, regionProfile.zone);
+    house.position.set(hx, groundHeightAt(hx, hz) - 0.1, hz);
+    house.rotation.y = Math.atan2(-smp.right.x * side, -smp.right.z * side) + (rand() - 0.5) * 0.25;
+    group.add(house);
+  }
+
+  // Cascading mountain waterfall ribbons on surrounding cliff faces
+  if (biome !== 'terai') {
+    const fallGeo = new THREE.PlaneGeometry(18, 175, 1, 8);
+    const fallMat = new THREE.MeshStandardMaterial({
+      color: 0xdff2ff,
+      emissive: 0x7cbde8,
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.72,
+      roughness: 0.22,
+      side: THREE.DoubleSide,
+    });
+    const mistGeo = new THREE.SphereGeometry(18, 10, 8);
+    const mistMat = new THREE.MeshBasicMaterial({
+      color: 0xe6f4ff,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    for (let wi = 0; wi < 4; wi++) {
+      const ang = wi * (Math.PI * 0.5) + 0.4 + rand() * 0.35;
+      const wr = 535 + rand() * 55;
+      const fall = new THREE.Mesh(fallGeo, fallMat);
+      fall.position.set(Math.cos(ang) * wr, 84, Math.sin(ang) * wr);
+      fall.lookAt(0, 56, 0);
+      const mist = new THREE.Mesh(mistGeo, mistMat);
+      mist.position.set(Math.cos(ang) * (wr - 12), 4, Math.sin(ang) * (wr - 12));
+      mist.scale.set(1.8, 0.55, 1.4);
+      group.add(fall, mist);
+    }
+    disposables.push(fallGeo, fallMat, mistGeo, mistMat);
+  }
+
+  // Working Nepal Traffic Police Signal Junctions with Zebra Crossings & Officers
+  const trafficSignals: TrafficSignalRig[] = [];
+  for (let i = 0; i < 3; i++) {
+    const frac = i === 0 ? 0.24 : i === 1 ? 0.52 : 0.78;
+    const idx = Math.min(sampleCount - 1, Math.max(8, Math.floor(sampleCount * frac)));
+    const smp = samples[idx];
+    const sig = buildTrafficSignal(smp.position, smp.tangent, halfWidth, idx, i * 7.3, disposables);
+    group.add(sig.group);
+    trafficSignals.push(sig);
+  }
 
   // MotoGP Steel Truss Start / Finish Gantry with Glowing LED Light Bars
   const buildGantry = (smp: TrackSample, text: string) => {
@@ -1365,7 +1658,6 @@ export function buildTrack(
   }
 
   // Regional Natural & Cultural Heritage Landmarks + Open-World Discovery Beacons
-  const people: AnimatedVillager[] = [];
   const landmarks: OpenWorldLandmark[] = [];
   const beaconGeo = new THREE.CylinderGeometry(1.15, 2.2, 68, 12, 1, true);
   const beaconMat = new THREE.MeshBasicMaterial({
@@ -1745,6 +2037,10 @@ export function buildTrack(
     wildlife,
     people,
     landmarks,
+    trafficSignals,
+    airport,
+    shops,
+    birds,
     groundHeightAt,
     minimapPath,
     projectToMinimap,

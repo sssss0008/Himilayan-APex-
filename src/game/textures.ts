@@ -297,42 +297,112 @@ export function createTerrainTexture(
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
+  const base =
+    biome === 'himalaya'
+      ? '#4e555e'
+      : biome === 'terai'
+      ? '#3d5130'
+      : '#2d4528';
   const palette =
     biome === 'himalaya'
-      ? ['#575d63', '#6b7075', '#828588', '#474e55', '#a9b2bc']
+      ? ['#575d63', '#6b7075', '#828588', '#3f4b3b', '#bac4cf', '#d7dfe8']
       : biome === 'terai'
-      ? ['#4f5f39', '#616e3c', '#7c6b48', '#3e4f2d', '#8c7f52']
-      : ['#3c5137', '#4a5d3d', '#666746', '#31442e', '#766950'];
+      ? ['#4a5e32', '#5f7339', '#8a7a4f', '#2f4526', '#728246', '#9d8c5b']
+      : ['#2b4726', '#385831', '#4f683c', '#20361e', '#6f6948', '#455939'];
 
-  ctx.fillStyle = palette[0];
+  ctx.fillStyle = base;
   ctx.fillRect(0, 0, 512, 512);
 
-  for (let i = 0; i < 8200; i++) {
-    ctx.fillStyle = palette[i % palette.length];
-    ctx.globalAlpha = 0.14 + Math.random() * 0.28;
+  // Broad satellite-like organic land cover patches (forest canopies, meadows, rock faces)
+  for (let i = 0; i < 420; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    ctx.fillRect(x, y, 5 + Math.random() * 26, 2 + Math.random() * 9);
+    const rx = 14 + Math.random() * 44;
+    const ry = 10 + Math.random() * 34;
+    const rot = Math.random() * Math.PI;
+    ctx.fillStyle = palette[i % palette.length];
+    ctx.globalAlpha = 0.2 + Math.random() * 0.24;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Fine canopy / scree speckle texture for crisp closeness near the road & runway
+  for (let i = 0; i < 9500; i++) {
+    ctx.fillStyle = palette[i % palette.length];
+    ctx.globalAlpha = 0.16 + Math.random() * 0.28;
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const w = 2 + Math.random() * (biome === 'himalaya' ? 14 : 9);
+    const h = 2 + Math.random() * (biome === 'himalaya' ? 7 : 6);
+    ctx.fillRect(x, y, w, h);
   }
 
   if (biome === 'hills') {
-    ctx.strokeStyle = 'rgba(34, 46, 28, 0.34)';
-    ctx.lineWidth = 2.2;
-    for (let y = 14; y < 512; y += 30) {
+    // Nepali terraced rice paddies & hillside contour bands
+    for (let y = 12; y < 512; y += 22) {
+      ctx.strokeStyle = y % 44 === 0 ? 'rgba(130, 146, 86, 0.34)' : 'rgba(26, 38, 22, 0.42)';
+      ctx.lineWidth = y % 44 === 0 ? 3.2 : 1.9;
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      for (let x = 0; x <= 512; x += 48) {
-        ctx.lineTo(x, y + Math.sin(x * 0.025 + y) * 6);
+      for (let x = 0; x <= 512; x += 24) {
+        const wy = y + Math.sin(x * 0.018 + y * 0.12) * 5;
+        if (x === 0) ctx.moveTo(x, wy);
+        else ctx.lineTo(x, wy);
       }
       ctx.stroke();
     }
+    // Subtle village farm plot grid
+    ctx.globalAlpha = 0.22;
+    for (let i = 0; i < 36; i++) {
+      const gx = Math.floor(Math.random() * 14) * 34;
+      const gy = Math.floor(Math.random() * 14) * 34;
+      ctx.fillStyle = i % 2 === 0 ? '#748449' : '#9c8b5e';
+      ctx.fillRect(gx, gy, 18 + Math.random() * 18, 12 + Math.random() * 16);
+    }
+  } else if (biome === 'terai') {
+    // Patchwork farmland parcels like aerial Google Maps over Chitwan / Lumbini
+    ctx.globalAlpha = 0.28;
+    for (let i = 0; i < 95; i++) {
+      const gx = Math.random() * 480;
+      const gy = Math.random() * 480;
+      ctx.fillStyle = i % 3 === 0 ? '#768c44' : i % 3 === 1 ? '#9d8a55' : '#35522c';
+      ctx.fillRect(gx, gy, 16 + Math.random() * 34, 12 + Math.random() * 28);
+      ctx.strokeStyle = 'rgba(32, 46, 24, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(gx, gy, 16 + Math.random() * 24, 12 + Math.random() * 18);
+    }
+  } else {
+    // Himalayan glacial snow streaks & exposed granite ridges
+    for (let i = 0; i < 85; i++) {
+      const sx = Math.random() * 512;
+      const sy = Math.random() * 512;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(226, 236, 245, 0.34)' : 'rgba(38, 44, 52, 0.4)';
+      ctx.lineWidth = 2 + Math.random() * 5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + (Math.random() - 0.5) * 44, sy + 18 + Math.random() * 36);
+      ctx.stroke();
+    }
   }
+
+  // Subtle winding glacial river / stream ribbon across tile
+  ctx.globalAlpha = 0.22;
+  ctx.strokeStyle = biome === 'himalaya' ? '#7ea2b8' : '#3d6d7a';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  for (let x = 0; x <= 512; x += 24) {
+    const ry = 256 + Math.sin((x / 512) * Math.PI * 2) * 86;
+    if (x === 0) ctx.moveTo(x, ry);
+    else ctx.lineTo(x, ry);
+  }
+  ctx.stroke();
+
   ctx.globalAlpha = 1;
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(44, 44);
+  texture.repeat.set(38, 38);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = maxAnisotropy;
   return texture;

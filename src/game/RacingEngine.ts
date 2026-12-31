@@ -22,11 +22,21 @@ import { buildPlayableVehicle } from './vehicleBuilder';
 import { createContactShadowTexture } from './textures';
 import { buildTrack, type BuiltTrack } from './trackSystem';
 import { animateNepalWildlife } from './nepalHeritage';
-import { animateNepalPeople } from './nepalPeople';
+import { animateNepalPeople, createNepalVillager, type AnimatedVillager } from './nepalPeople';
+import { animateHimalayanBirds } from './himalayanBirds';
+import type { MusicTrack } from './audio';
 import { buildNepaliTraffic, type TrafficVehicleRig } from './trafficBuilder';
+import {
+  buildPoliceCruiser,
+  TRAFFIC_CODES,
+  updatePoliceLightbar,
+  updateTrafficSignals,
+  type PoliceUnitRig,
+} from './nepalTrafficAndPolice';
 
 export type GamePhase = 'title' | 'countdown' | 'racing' | 'paused' | 'finished' | 'replay';
-export type CameraMode = 'chase' | 'close' | 'low' | 'cockpit';
+export type CameraMode = 'chase' | 'close' | 'hood' | 'cockpit' | 'front' | 'lookback';
+export type ShowroomAngle = 'auto' | 'front' | 'side' | 'rear';
 export type ReplayCameraMode = 'broadcast' | 'heli' | 'chase' | 'axle';
 export type AiDifficulty = 'novice' | 'pro' | 'sherpa';
 
@@ -136,6 +146,21 @@ export interface HudSnapshot {
   discoveredCount: number;
   totalLandmarks: number;
   lastDiscoveryName: string | null;
+  voiceLang: 'en' | 'ne' | 'both' | 'off';
+  wantedLevel: number;
+  fineTotalCr: number;
+  lastCitation: { code: string; title: string; titleNe: string; fineCr: number } | null;
+  activeSignalState: 'green' | 'amber' | 'red' | null;
+  turnSignal: 'off' | 'left' | 'right' | 'hazard';
+  policeChasing: boolean;
+  gpsLat: number;
+  gpsLng: number;
+  headingDeg: number;
+  nearAirportHangar: boolean;
+  nearbyShop: { id: string; name: string; subtitle: string; kind: 'shop' | 'fuel' } | null;
+  musicTrack: MusicTrack;
+  onFoot: boolean;
+  nearParkedVehicle: boolean;
 }
 
 interface RivalState {
@@ -281,6 +306,8 @@ export class RacingEngine {
   private weatherOverride: WeatherOverride = 'live';
   private routeMetrics: RouteMetrics | null = null;
   private showroomMode = false;
+  private showroomAngle: ShowroomAngle = 'auto';
+  private takeoffMode: 'auto' | 'climb' | 'land' = 'auto';
   private aiDifficulty: AiDifficulty = 'pro';
   private ghostSamples: GhostSample[] = [];
   private recordedGhost: GhostSample[] = [];
@@ -353,11 +380,37 @@ export class RacingEngine {
   private freePos = new THREE.Vector3();
   private freeYaw = 0;
   private freeAltAgl = 0;
+  private onFoot = false;
+  private walkerRig: AnimatedVillager | null = null;
+  private walkerPos = new THREE.Vector3();
+  private walkerYaw = 0;
+  private walkerSpeed = 0;
+  private walkerAnimTime = 0;
+  private walkerDisposables: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [];
   private lastDiscoveryName: string | null = null;
   private lastDiscoveryTimer = 0;
   private wasAirbornePlane = false;
   private yakWarnCooldown = 0;
   private voiceEnabled = true;
+  private voiceLang: 'en' | 'ne' | 'both' | 'off' = 'both';
+  private hazardLights = false;
+  private turnSignal: 'off' | 'left' | 'right' | 'hazard' = 'off';
+  private policeUnits: Array<{
+    rig: PoliceUnitRig;
+    s: number;
+    lane: number;
+    speed: number;
+    active: boolean;
+    pos: THREE.Vector3;
+    yaw: number;
+  }> = [];
+  private wantedLevel = 0;
+  private wantedCooldown = 0;
+  private fineTotalCr = 0;
+  private lastCitation: { code: string; title: string; titleNe: string; fineCr: number } | null = null;
+  private citationTimer = 0;
+  private signalCheckCooldown = 0;
+  private activeSignalState: 'green' | 'amber' | 'red' | null = null;
 
   // Replay recording & playback state
   private replayFrames: ReplayFrame[] = [];
@@ -413,7 +466,7 @@ export class RacingEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -428,22 +481,22 @@ export class RacingEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.25, 3200);
+    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.25, 4800);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0xa5c8e8, 0x4b4840, 0.72);
+    this.hemiLight = new THREE.HemisphereLight(0xb2d4f5, 0x324d30, 0.88);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffeed0, 2.05);
+    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.2);
     this.sunLight.position.set(60, 110, 45);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(this.isSoftwareGl ? 1024 : 2048, this.isSoftwareGl ? 1024 : 2048);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 52;
+    this.sunLight.shadow.camera.far = 340;
+    const d = 78;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -458,7 +511,7 @@ export class RacingEngine {
     this.scene.add(this.rimLight);
 
     // Volumetric FBM cloud + Rayleigh/Mie atmospheric scattering + night starfield sky dome
-    const skyGeo = new THREE.SphereGeometry(2600, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(3800, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -740,7 +793,7 @@ export class RacingEngine {
     const top = new THREE.Color(0x285587);
     const horizon = new THREE.Color(0xcfdbe6);
     const sunCol = new THREE.Color(0xfff1cc);
-    let fogDensity = biome === 'himalaya' ? 0.0018 : biome === 'hills' ? 0.0016 : 0.0014;
+    let fogDensity = biome === 'himalaya' ? 0.00088 : biome === 'hills' ? 0.00078 : 0.00068;
 
     if (ov === 'dawn') {
       top.setHex(0x2a4068);
@@ -749,7 +802,7 @@ export class RacingEngine {
       this.sunLight.color.setHex(0xffcfb0);
       this.sunLight.intensity = 1.6;
       this.hemiLight.color.setHex(0x8fa1bd);
-      fogDensity = 0.0021;
+      fogDensity = 0.0011;
     } else if (ov === 'golden') {
       top.setHex(0x2d4e78);
       horizon.setHex(0xe3b883);
@@ -757,7 +810,7 @@ export class RacingEngine {
       this.sunLight.color.setHex(0xffd699);
       this.sunLight.intensity = 2.05;
       this.hemiLight.color.setHex(0xc4b8a6);
-      fogDensity = 0.0017;
+      fogDensity = 0.001;
     } else if (!this.isDay) {
       top.setHex(0x090f1c);
       horizon.setHex(0x1b2435);
@@ -766,7 +819,7 @@ export class RacingEngine {
       this.sunLight.intensity = 0.7;
       this.hemiLight.color.setHex(0x364257);
       this.hemiLight.intensity = 0.42;
-      fogDensity = 0.0024;
+      fogDensity = 0.0015;
     } else if (group === 'rain' || group === 'storm') {
       top.setHex(0x2c3642);
       horizon.setHex(0x5b6773);
@@ -774,21 +827,21 @@ export class RacingEngine {
       this.sunLight.color.setHex(0xc8cfd6);
       this.sunLight.intensity = 0.88;
       this.hemiLight.color.setHex(0x5d6773);
-      fogDensity = 0.0031;
+      fogDensity = 0.0021;
     } else if (group === 'fog') {
       top.setHex(0x67727c);
       horizon.setHex(0x9aa3ab);
       sunCol.setHex(0xd6dce0);
       this.sunLight.color.setHex(0xe0e3e6);
       this.sunLight.intensity = 1.05;
-      fogDensity = 0.004;
+      fogDensity = 0.0029;
     } else if (group === 'snow') {
       top.setHex(0x4b5563);
       horizon.setHex(0xd8dfe6);
       sunCol.setHex(0xeef2f6);
       this.sunLight.color.setHex(0xecf0f4);
       this.sunLight.intensity = 1.35;
-      fogDensity = 0.0028;
+      fogDensity = 0.0018;
     } else if (biome === 'terai') {
       top.setHex(0x3a648a);
       horizon.setHex(0xe3d1ae);
@@ -891,8 +944,17 @@ export class RacingEngine {
     this.rivals = [];
     this.traffic.forEach((t) => this.scene.remove(t.rig.root));
     this.traffic = [];
+    this.policeUnits.forEach((p) => this.scene.remove(p.rig.root));
+    this.policeUnits = [];
+    this.clearWalkerRig();
 
-    this.track = buildTrack(this.stage, this.maxAnisotropy, this.wetness, this.routeMetrics);
+    this.track = buildTrack(
+      this.stage,
+      this.maxAnisotropy,
+      this.wetness,
+      this.routeMetrics,
+      this.shadowTexture
+    );
     this.scene.add(this.track.group);
     this.coinBaseY = this.track.coins.map((c) => c.mesh.position.y);
 
@@ -920,7 +982,19 @@ export class RacingEngine {
       lane: number;
       pace: number;
     }> =
-      playerClass === 'plane'
+      playerClass === 'jet'
+        ? [
+            { id: 'r1', name: 'Sqn Ldr Gurung', spec: byId('himalaya-viper-jet'), color: '#455161', accent: '#e6392e', num: 'AF-02', lane: -0.65, pace: 0.94 },
+            { id: 'r2', name: 'Capt. Thapa', spec: byId('himalaya-viper-jet'), color: '#2b3e54', accent: '#f0b43b', num: 'AF-07', lane: 0.65, pace: 0.89 },
+            { id: 'r3', name: 'Lt. Sherpa', spec: byId('himalaya-viper-jet'), color: '#5b6673', accent: '#4ea8de', num: 'AF-09', lane: 0.0, pace: 0.84 },
+          ]
+        : playerClass === 'heli'
+        ? [
+            { id: 'r1', name: 'Capt. Lama', spec: byId('everest-rescue-heli'), color: '#c9261e', accent: '#f5f7fa', num: '9N-H2', lane: -0.6, pace: 0.93 },
+            { id: 'r2', name: 'Maj. Gurung', spec: byId('annapurna-mi17-heli'), color: '#3b4e38', accent: '#d49e2a', num: 'NP-18', lane: 0.6, pace: 0.88 },
+            { id: 'r3', name: 'Capt. Rai', spec: byId('everest-rescue-heli'), color: '#1b6cb3', accent: '#ffd24c', num: '9N-H5', lane: 0.0, pace: 0.83 },
+          ]
+        : playerClass === 'plane'
         ? [
             { id: 'r1', name: 'Capt. Sherpa', spec: byId('yeti-twin-otter'), color: '#d83a2e', accent: '#f6f8fa', num: '9N-AKA', lane: -0.65, pace: 0.94 },
             { id: 'r2', name: 'Capt. Gurung', spec: byId('yeti-twin-otter'), color: '#1b6cb3', accent: '#f0c441', num: '9N-ALM', lane: 0.65, pace: 0.89 },
@@ -956,7 +1030,7 @@ export class RacingEngine {
             { id: 'r3', name: 'A. Sherpa', spec: byId('himalaya-adv'), color: '#3b7352', accent: '#d49428', num: '09', lane: -0.1, pace: 0.83 },
           ];
     const startGap =
-      playerClass === 'plane'
+      playerClass === 'plane' || playerClass === 'heli' || playerClass === 'jet'
         ? 14
         : playerClass === 'bus'
         ? 13.5
@@ -984,7 +1058,11 @@ export class RacingEngine {
       const diffMult =
         this.aiDifficulty === 'novice' ? 0.86 : this.aiDifficulty === 'sherpa' ? 1.1 : 1.0;
       const baseSpeedKmh =
-        playerClass === 'plane'
+        playerClass === 'jet'
+          ? 395
+          : playerClass === 'heli'
+          ? 225
+          : playerClass === 'plane'
           ? 275
           : playerClass === 'car'
           ? 248
@@ -1044,6 +1122,22 @@ export class RacingEngine {
       });
     }
 
+    // Spawn 2 Nepal Police Highway Interceptor SUVs for GTA5-style wanted pursuits
+    for (let pi = 0; pi < 2; pi++) {
+      const rig = buildPoliceCruiser(this.shadowTexture);
+      rig.root.visible = false;
+      this.scene.add(rig.root);
+      this.policeUnits.push({
+        rig,
+        s: (this.track.totalLength * (pi === 0 ? 0.94 : 0.44)) % this.track.totalLength,
+        lane: pi === 0 ? -0.45 : 0.45,
+        speed: 0,
+        active: false,
+        pos: new THREE.Vector3(),
+        yaw: 0,
+      });
+    }
+
     this.resetRaceState(this.phase === 'title' ? 'title' : 'countdown');
     this.placeEntitiesOnTrack();
   }
@@ -1094,6 +1188,21 @@ export class RacingEngine {
     this.lastDiscoveryTimer = 0;
     this.wasAirbornePlane = false;
     this.yakWarnCooldown = 0;
+    this.hazardLights = false;
+    this.turnSignal = 'off';
+    this.wantedLevel = 0;
+    this.wantedCooldown = 0;
+    this.fineTotalCr = 0;
+    this.lastCitation = null;
+    this.citationTimer = 0;
+    this.signalCheckCooldown = 0;
+    this.activeSignalState = null;
+    this.audio.updateSiren(false, 0);
+    for (const pu of this.policeUnits) {
+      pu.active = false;
+      pu.speed = 0;
+      pu.rig.root.visible = false;
+    }
 
     if (this.track) {
       for (const c of this.track.coins) {
@@ -1123,8 +1232,9 @@ export class RacingEngine {
     }
 
     const cls = this.bike.vehicleClass ?? 'bike';
+    this.takeoffMode = 'auto';
     const rGap =
-      cls === 'plane'
+      this.isAircraft(cls)
         ? 14
         : cls === 'bus'
         ? 13
@@ -1207,17 +1317,129 @@ export class RacingEngine {
   public triggerHorn() {
     if (this.hornCooldown > 0) return;
     this.hornCooldown = 0.6;
-    this.hornActiveTimer = 0.32;
-    this.audio.playHorn();
+    this.hornActiveTimer = 0.34;
+    const vClass: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    this.audio.playHorn(vClass);
+    let trafficAhead = false;
     // Realistic Nepali highway response: nearby trucks/jeeps edge slightly away when honked at!
     if (this.track && this.phase === 'racing') {
       for (const t of this.traffic) {
         const ds = t.s - this.playerS;
-        if (ds > 2 && ds < 48 && Math.abs(t.lane - this.playerLane) < 0.45) {
+        if (ds > 2 && ds < 55 && Math.abs(t.lane - this.playerLane) < 0.55) {
+          trafficAhead = true;
           const away = t.lane >= this.playerLane ? 1 : -1;
           t.lane = THREE.MathUtils.clamp(t.lane + away * 0.28, -0.78, 0.78);
         }
       }
+      if (this.yakAhead) {
+        this.audio.speakBilingual(
+          'Move aside, cow ahead on the road!',
+          'अगाडि गाई छ, बाटो खाली गर!',
+          2600
+        );
+      } else if (trafficAhead) {
+        this.audio.speakBilingual(
+          'Vehicle ahead, please give way!',
+          'अगाडि गाडी छ, साइड दिनुहोस्!',
+          3200
+        );
+      } else if (vClass === 'bus' || vClass === 'truck') {
+        this.audio.speakBilingual(
+          'Horn! Clear the highway ahead.',
+          'अगाडि बाटो खाली गर!',
+          4200
+        );
+      }
+    }
+  }
+
+  private clearWalkerRig() {
+    if (this.walkerRig) {
+      this.scene.remove(this.walkerRig.root);
+      this.walkerRig = null;
+    }
+    for (const d of this.walkerDisposables) {
+      d.dispose();
+    }
+    this.walkerDisposables = [];
+    this.onFoot = false;
+    this.walkerSpeed = 0;
+  }
+
+  public toggleOnFoot() {
+    if (this.phase !== 'racing' || !this.track || !this.playerRig) return;
+    if (!this.onFoot) {
+      if (this.freeAltAgl > 2.2 || this.playerAirY > 1.5) {
+        this.audio.speakBilingual(
+          'Land first before stepping out!',
+          'बाहिर निस्कन पहिले अवतरण गर्नुहोस्!',
+          2200
+        );
+        return;
+      }
+      if (!this.freeRoam) {
+        this.freeRoam = true;
+        this.freePos.copy(this.playerRig.root.position);
+        this.freeYaw = this.playerRig.root.rotation.y;
+        this.freeAltAgl = 0;
+        this.rivals.forEach((r) => {
+          r.rig.root.visible = false;
+        });
+        for (const lm of this.track.landmarks) {
+          lm.beaconMesh.visible = !lm.discovered;
+        }
+      }
+      this.playerSpeed = 0;
+      this.playerLatVel = 0;
+      this.walkerYaw = this.freeYaw;
+      this.walkerSpeed = 0;
+      const rightX = Math.cos(this.freeYaw);
+      const rightZ = -Math.sin(this.freeYaw);
+      const wx = THREE.MathUtils.clamp(this.freePos.x + rightX * 2.9, -1220, 1220);
+      const wz = THREE.MathUtils.clamp(this.freePos.z + rightZ * 2.9, -1220, 1220);
+      this.walkerPos.set(wx, this.track.groundHeightAt(wx, wz), wz);
+      this.clearWalkerRig();
+      this.walkerRig = createNepalVillager(
+        this.track.regionProfile.zone,
+        1,
+        this.walkerDisposables,
+        'walk'
+      );
+      this.walkerRig.root.scale.setScalar(1.12);
+      this.walkerRig.root.position.copy(this.walkerPos);
+      this.walkerRig.root.rotation.y = this.walkerYaw;
+      this.scene.add(this.walkerRig.root);
+      this.onFoot = true;
+      this.audio.unlock();
+      this.audio.playVehicleSwitch(this.bike.vehicleClass ?? 'bike');
+      this.audio.speakBilingual(
+        'On foot! Explore Nepal freely.',
+        'पैदल यात्रा सुरु! नेपाल घुम्नुहोस्।',
+        1800
+      );
+      this.emitHud();
+    } else {
+      const distToParked = Math.hypot(
+        this.walkerPos.x - this.freePos.x,
+        this.walkerPos.z - this.freePos.z
+      );
+      if (distToParked > 18) {
+        this.freePos.set(
+          this.walkerPos.x,
+          this.track.groundHeightAt(this.walkerPos.x, this.walkerPos.z),
+          this.walkerPos.z
+        );
+        this.freeYaw = this.walkerYaw;
+      }
+      this.clearWalkerRig();
+      this.audio.unlock();
+      this.audio.playVehicleSwitch(this.bike.vehicleClass ?? 'bike');
+      this.audio.speakBilingual(
+        'Back in the vehicle!',
+        'गाडीमा फर्कनुभयो!',
+        1600
+      );
+      this.emitHud();
     }
   }
 
@@ -1239,8 +1461,111 @@ export class RacingEngine {
     this.playerNitro = this.getEffectiveStats().nitroMax;
   }
 
+  public setMusicTrack(track: MusicTrack) {
+    this.audio.setMusicTrack(track);
+    this.emitHud();
+  }
+
+  public applyShopPurchaseEffect(kind: 'refill' | 'boost' | 'bless', labelEn: string, labelNe: string) {
+    const stats = this.getEffectiveStats();
+    this.audio.playShopBell();
+    if (kind === 'refill') {
+      this.playerNitro = stats.nitroMax;
+      this.playerTurbo = 100;
+    } else if (kind === 'boost') {
+      this.playerNitro = stats.nitroMax;
+      this.playerTurbo = 100;
+      this.boostPadCooldown = 2.6;
+    } else {
+      this.playerNitro = stats.nitroMax;
+      this.playerTurbo = 100;
+      this.wantedLevel = 0;
+    }
+    this.audio.speakBilingual(labelEn, labelNe, 300);
+    this.emitHud();
+  }
+
+  /** Seamlessly switch vehicles directly at the airport/helipad or in free roam without leaving the world */
+  public switchVehicleLive(bike: BikeSpec, livery?: BikeLivery, upgrades?: BikeUpgrades) {
+    this.bike = bike;
+    if (livery) this.livery = livery;
+    if (upgrades) this.upgrades = upgrades;
+    if (this.playerRig) {
+      this.scene.remove(this.playerRig.root);
+    }
+    this.playerRig = buildPlayableVehicle(this.bike, this.shadowTexture, {
+      isPlayer: true,
+      livery: this.livery,
+    });
+    this.scene.add(this.playerRig.root);
+    this.takeoffMode = 'auto';
+    if (this.freeRoam && this.track) {
+      const vCls = this.bike.vehicleClass ?? 'bike';
+      if (this.freeAltAgl < 1.5 && this.isAircraft(vCls)) {
+        const distAirport = Math.hypot(
+          this.freePos.x - this.track.airport.center.x,
+          this.freePos.z - this.track.airport.center.z
+        );
+        if (distAirport < 150) {
+          this.freePos.copy(
+            vCls === 'heli' ? this.track.airport.helipadSpawn : this.track.airport.runwaySpawn
+          );
+          this.freeYaw = this.track.airport.runwayYaw;
+        }
+      }
+      if (!this.isAircraft(vCls)) {
+        this.freeAltAgl = 0;
+      }
+    }
+    this.playerSpeed = Math.min(this.playerSpeed, 12);
+    this.audio.playVehicleSwitch(this.bike.vehicleClass ?? 'bike');
+    this.audio.speakBilingual(
+      `Now piloting ${bike.name}. Ready to roll!`,
+      `अब ${bike.name} चलाउँदै हुनुहुन्छ।`,
+      350
+    );
+    this.emitHud();
+  }
+
+  private isAircraft(vc: VehicleClass = this.bike.vehicleClass ?? 'bike'): boolean {
+    return vc === 'plane' || vc === 'heli' || vc === 'jet';
+  }
+
   public setShowroomMode(enabled: boolean) {
     this.showroomMode = enabled;
+  }
+
+  public setShowroomAngle(angle: ShowroomAngle) {
+    this.showroomAngle = angle;
+  }
+
+  public setCameraMode(mode: CameraMode) {
+    this.cameraMode = mode;
+    this.emitHud();
+  }
+
+  public toggleTakeoffLand() {
+    if (!this.isAircraft()) return;
+    const isAir = this.freeAltAgl > 2.0;
+    if (isAir) {
+      this.takeoffMode = 'land';
+      this.audio.speakBilingual(
+        'Descending for landing.',
+        'अवतरणको लागि तल झर्दै।',
+        400
+      );
+    } else {
+      this.takeoffMode = 'climb';
+      if (this.bike.vehicleClass !== 'heli' && this.playerSpeed < 24) {
+        this.playerSpeed = 28;
+      }
+      this.audio.speakBilingual(
+        'Taking off! Climbing into Himalayan skies.',
+        'उडान सुरु भयो! आकाशमा उड्दै।',
+        400
+      );
+    }
+    this.emitHud();
   }
 
   public setDifficulty(diff: AiDifficulty) {
@@ -1303,8 +1628,12 @@ export class RacingEngine {
     this.showroomMode = false;
     this.freeRoam = false;
     this.resetRaceState('countdown');
-    const originName = CITY_BY_ID[this.stage.originId]?.name ?? this.stage.title;
-    this.audio.speak(`Namaste! Welcome to ${originName}. Ready on the starting line.`, 1200);
+    const originName = CITY_BY_ID[this.stage.originId]?.name ?? this.stage.name;
+    this.audio.speakBilingual(
+      `Namaste! Welcome to ${originName}. Ready on the starting line.`,
+      `नमस्ते! ${originName} मा स्वागत छ। सुरुवाती रेखामा तयार हुनुहोस्।`,
+      1200
+    );
     this.emitHud();
   }
 
@@ -1313,10 +1642,19 @@ export class RacingEngine {
     this.showroomMode = false;
     this.freeRoam = true;
     this.resetRaceState('racing');
+    const vCls = this.bike.vehicleClass ?? 'bike';
+    const isAircraft = vCls === 'plane' || vCls === 'heli' || vCls === 'jet';
     if (this.track) {
-      this.track.sampleAt(0, _pos, _tan, _right);
-      this.freePos.copy(_pos);
-      this.freeYaw = Math.atan2(-_tan.x, -_tan.z);
+      if (isAircraft) {
+        this.freePos.copy(
+          vCls === 'heli' ? this.track.airport.helipadSpawn : this.track.airport.runwaySpawn
+        );
+        this.freeYaw = this.track.airport.runwayYaw;
+      } else {
+        this.track.sampleAt(0, _pos, _tan, _right);
+        this.freePos.copy(_pos);
+        this.freeYaw = Math.atan2(-_tan.x, -_tan.z);
+      }
       this.freeAltAgl = 0;
       for (const lm of this.track.landmarks) {
         lm.discovered = false;
@@ -1326,19 +1664,56 @@ export class RacingEngine {
         r.rig.root.visible = false;
       });
     }
-    const isPlane = (this.bike.vehicleClass ?? 'bike') === 'plane';
     const region = this.track?.regionProfile.regionTitle ?? 'Nepal';
     this.audio.playCrowdCheer();
-    this.audio.speak(
-      isPlane
-        ? `Open world flight over ${region}. Hold Q to climb, F to descend, and fly through golden beacons!`
-        : `Open world free roam in ${region}. Drive anywhere and discover glowing heritage beacons!`,
+    this.audio.speakBilingual(
+      vCls === 'heli'
+        ? `Ready for vertical takeoff at the airport helipad! Hold Q to hover and fly anywhere across ${region}.`
+        : isAircraft
+        ? `Cleared for takeoff on Runway 02! Hold W to accelerate and Q to climb over ${region}.`
+        : `Open world free roam in ${region}. Drive anywhere, visit the airport, shops, and discover beacons!`,
+      vCls === 'heli'
+        ? `हेलिप्याडबाट उडानको लागि तयार! उड्नको लागि क्यू थिच्नुहोस्।`
+        : isAircraft
+        ? `रनवे ०२ बाट उडान सुरु गर्न तयार! डब्लु र क्यू थिच्नुहोस्।`
+        : `${region} मा खुला यात्रा सुरु भयो। एयरपोर्ट, पसल र पहाडमा स्वतन्त्र घुम्नुहोस्।`,
       800
     );
     this.emitHud();
   }
 
+  public spawnAtAirport() {
+    this.audio.unlock();
+    if (!this.track) return;
+    if (!this.freeRoam || this.phase !== 'racing') {
+      this.freeRoam = true;
+      this.resetRaceState('racing');
+      this.rivals.forEach((r) => {
+        r.rig.root.visible = false;
+      });
+      for (const lm of this.track.landmarks) {
+        lm.beaconMesh.visible = true;
+      }
+    }
+    const vCls = this.bike.vehicleClass ?? 'bike';
+    this.freePos.copy(
+      vCls === 'heli' ? this.track.airport.helipadSpawn : this.track.airport.runwaySpawn
+    );
+    this.freeYaw = this.track.airport.runwayYaw;
+    this.freeAltAgl = 0;
+    this.playerSpeed = 0;
+    this.playerWheelie = 0;
+    this.audio.playSectorChime(true);
+    this.audio.speakBilingual(
+      'Arrived at International Airport. Planes, helicopters, and fighter jet are ready on the tarmac.',
+      'अन्तर्राष्ट्रिय एयरपोर्टमा स्वागत छ। विमान र हेलिकप्टर रनवेमा तयार छन्।',
+      500
+    );
+    this.emitHud();
+  }
+
   public exitFreeRoam() {
+    this.clearWalkerRig();
     this.freeRoam = false;
     this.freeAltAgl = 0;
     this.rivals.forEach((r) => {
@@ -1368,6 +1743,7 @@ export class RacingEngine {
 
   public returnToTitle() {
     this.photoMode = false;
+    this.clearWalkerRig();
     this.freeRoam = false;
     this.rivals.forEach((r) => {
       r.rig.root.visible = true;
@@ -1387,7 +1763,7 @@ export class RacingEngine {
       this.cycleReplayCamera();
       return;
     }
-    const order: CameraMode[] = ['chase', 'close', 'low', 'cockpit'];
+    const order: CameraMode[] = ['chase', 'close', 'hood', 'cockpit', 'front', 'lookback'];
     this.cameraMode = order[(order.indexOf(this.cameraMode) + 1) % order.length];
     this.emitHud();
   }
@@ -1460,6 +1836,91 @@ export class RacingEngine {
     this.audio.setMuted(muted);
   }
 
+  public setVoiceLang(lang: 'en' | 'ne' | 'both' | 'off') {
+    this.audio.unlock();
+    this.voiceLang = lang;
+    this.voiceEnabled = lang !== 'off';
+    this.audio.setVoiceLang(lang);
+    if (lang !== 'off') {
+      this.audio.speakBilingual(
+        'Voice guidance active in English.',
+        'नेपाली आवाज निर्देशन सक्रिय भयो।',
+        100
+      );
+    }
+    this.emitHud();
+  }
+
+  public toggleHazardLights() {
+    this.audio.unlock();
+    this.hazardLights = !this.hazardLights;
+    this.emitHud();
+  }
+
+  public payPoliceFine(): number {
+    this.audio.unlock();
+    const paid = this.fineTotalCr;
+    this.wantedLevel = 0;
+    this.wantedCooldown = 0;
+    this.fineTotalCr = 0;
+    this.lastCitation = null;
+    this.citationTimer = 0;
+    this.audio.updateSiren(false, 0);
+    for (const pu of this.policeUnits) {
+      pu.active = false;
+      pu.speed = 0;
+      pu.rig.root.visible = false;
+    }
+    this.audio.playSectorChime(true);
+    this.audio.speakBilingual(
+      'Fine paid. Wanted level cleared. Safe journey!',
+      'जरिवाना तिर्नुभयो। सुरक्षित यात्रा!',
+      400
+    );
+    this.emitHud();
+    return paid;
+  }
+
+  private issueCitation(kind: 'overspeed' | 'redlight' | 'collision' | 'evade') {
+    if (this.phase !== 'racing') return;
+    const inf = TRAFFIC_CODES[kind];
+    this.wantedLevel = Math.min(5, this.wantedLevel + inf.starsAdded);
+    this.fineTotalCr += inf.fineCr;
+    this.wantedCooldown = 14;
+    this.lastCitation = {
+      code: inf.code,
+      title: inf.title,
+      titleNe: inf.titleNe,
+      fineCr: inf.fineCr,
+    };
+    this.citationTimer = 6.5;
+    this.audio.playWhistle();
+    this.audio.speakBilingual(
+      `Warning! ${inf.title}. ${inf.code} citation issued.`,
+      `सावधान! ${inf.titleNe}। जरिवाना ${inf.fineCr} क्रेडिट।`,
+      2200
+    );
+    // Activate police interceptor cruisers near the player
+    if (this.track) {
+      const totalLen = this.track.totalLength;
+      this.policeUnits.forEach((pu, idx) => {
+        if (!pu.active) {
+          pu.active = true;
+          pu.rig.root.visible = true;
+          pu.s = (this.playerS - 28 - idx * 14 + totalLen) % totalLen;
+          pu.lane = idx === 0 ? -0.45 : 0.45;
+          pu.speed = Math.max(24, this.playerSpeed * 0.92);
+          if (this.freeRoam) {
+            const backX = Math.sin(this.freeYaw) * (26 + idx * 12);
+            const backZ = Math.cos(this.freeYaw) * (26 + idx * 12);
+            pu.pos.set(this.freePos.x + backX, this.freePos.y, this.freePos.z + backZ);
+            pu.yaw = this.freeYaw;
+          }
+        }
+      });
+    }
+  }
+
   public setTouchInput(control: keyof typeof this.touchHeld, active: boolean) {
     this.audio.unlock();
     this.touchHeld[control] = active;
@@ -1510,10 +1971,11 @@ export class RacingEngine {
     if (!this.track || !this.playerRig) return;
     const roadHalfUsable = this.track.halfWidth - 1.4;
     const vClass: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    const isAirClass = this.isAircraft(vClass);
     const leanFactor =
       vClass === 'bike'
         ? 1.0
-        : vClass === 'plane'
+        : isAirClass
         ? 0.92
         : vClass === 'car'
         ? 0.14
@@ -1529,21 +1991,22 @@ export class RacingEngine {
       );
       this.playerRig.root.rotation.order = 'YXZ';
       this.playerRig.root.rotation.y = this.freeYaw;
-      this.playerRig.root.rotation.x = vClass === 'plane' ? this.playerWheelie : 0;
+      this.playerRig.root.rotation.x = isAirClass ? this.playerWheelie : 0;
       this.playerRig.bodyLean.rotation.z = -this.playerLean * leanFactor;
       this.playerRig.riderTorso.rotation.z = vClass === 'bike' ? -this.playerLean * 0.48 : 0;
       this.playerRig.steering.rotation.y = -this.playerSteer * (vClass === 'bike' ? 0.28 : 0.22);
       this.playerRig.shadowMesh.position.y = 0.04 - this.freeAltAgl;
-      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.32, 1 - this.freeAltAgl * 0.014));
+      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.28, 1 - this.freeAltAgl * 0.012));
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
       beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
       this.playerRig.riderTorso.visible =
         this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
     } else {
       this.track.sampleAt(this.playerS, _pos, _tan, _right);
+      const airOffset = isAirClass ? this.freeAltAgl : 0;
       this.playerRig.root.position.set(
         _pos.x + _right.x * this.playerLane * roadHalfUsable,
-        _pos.y + this.playerAirY + (vClass === 'plane' ? this.freeAltAgl : 0),
+        _pos.y + this.playerAirY + airOffset,
         _pos.z + _right.z * this.playerLane * roadHalfUsable
       );
       const yaw = Math.atan2(-_tan.x, -_tan.z);
@@ -1555,9 +2018,9 @@ export class RacingEngine {
       this.playerRig.bodyLean.rotation.z = -this.playerLean * leanFactor;
       this.playerRig.riderTorso.rotation.z = vClass === 'bike' ? -this.playerLean * 0.48 : 0;
       this.playerRig.steering.rotation.y = -this.playerSteer * (vClass === 'bike' ? 0.28 : 0.22);
-      const alt = this.playerAirY + (vClass === 'plane' ? this.freeAltAgl : 0);
+      const alt = this.playerAirY + airOffset;
       this.playerRig.shadowMesh.position.y = 0.035 - alt;
-      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.35, 1 - alt * 0.025));
+      this.playerRig.shadowMesh.scale.setScalar(Math.max(0.3, 1 - alt * 0.02));
 
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
       beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
@@ -1576,7 +2039,10 @@ export class RacingEngine {
       const r = this.rivals[i];
       if (!r.rig.root.visible) continue;
       this.track.sampleAt(r.s, _pos, _tan, _right);
-      const planeAlt = vClass === 'plane' ? 9 + i * 3.8 + Math.sin(this.skyTime * 0.8 + i) * 1.4 : 0;
+      const planeAlt = isAirClass
+        ? (vClass === 'jet' ? 14 + i * 5 : vClass === 'heli' ? 10 + i * 3.8 : 12 + i * 4.2) +
+          Math.sin(this.skyTime * 0.8 + i) * 1.4
+        : 0;
       r.rig.root.position.set(
         _pos.x + _right.x * r.lane * roadHalfUsable,
         _pos.y + planeAlt,
@@ -1680,7 +2146,12 @@ export class RacingEngine {
         this.phase = 'racing';
         this.audio.playCountdown(true);
         this.audio.playCrowdCheer();
-        this.audio.speak('Go! Push for the apex!', 500, 1.08);
+        this.audio.speakBilingual(
+          'Go! Push for the apex!',
+          'सुरु गर्नुहोस्! अगाडि बढ्नुहोस्!',
+          500,
+          1.08
+        );
       }
       this.animateCoins(dt);
       this.placeEntitiesOnTrack();
@@ -1719,7 +2190,7 @@ export class RacingEngine {
     this.turboActive = this.phase === 'racing' && turboPressed && canActivateTurbo;
     if (this.turboActive && !this.wasTurboActive) {
       this.audio.playTurboSpool();
-      this.audio.speak('Twin turbo engaged!', 4200, 1.08);
+      this.audio.speakBilingual('Twin turbo engaged!', 'टर्बो बुस्ट सक्रिय!', 4200, 1.08);
       this.shakeIntensity = Math.max(this.shakeIntensity, 0.26);
     } else if (!this.turboActive && this.wasTurboActive) {
       this.audio.playBlowOff();
@@ -1745,10 +2216,97 @@ export class RacingEngine {
     }
     if (this.yakWarnCooldown > 0) this.yakWarnCooldown -= dt;
 
+    if (this.phase === 'racing' && this.onFoot && this.walkerRig) {
+      this.raceTimeSec += simDt;
+      const sprint = this.held.nitro || this.touchHeld.nitro;
+      const targetSpd = throttle ? (sprint ? 13.5 : 7.6) : brake ? -4.2 : 0;
+      this.walkerSpeed = THREE.MathUtils.damp(this.walkerSpeed, targetSpd, 10, simDt);
+      const steerInput = (right ? 1 : 0) - (left ? 1 : 0);
+      this.walkerYaw -= steerInput * 2.55 * simDt;
+      const fwdX = -Math.sin(this.walkerYaw);
+      const fwdZ = -Math.cos(this.walkerYaw);
+      this.walkerPos.x = THREE.MathUtils.clamp(
+        this.walkerPos.x + fwdX * this.walkerSpeed * simDt,
+        -1220,
+        1220
+      );
+      this.walkerPos.z = THREE.MathUtils.clamp(
+        this.walkerPos.z + fwdZ * this.walkerSpeed * simDt,
+        -1220,
+        1220
+      );
+      this.walkerPos.y = this.track.groundHeightAt(this.walkerPos.x, this.walkerPos.z);
+      this.walkerRig.root.position.copy(this.walkerPos);
+      // Note: nepalPeople mesh faces +Z by default, so rotate by PI to match fwd (-sin, -cos)
+      this.walkerRig.root.rotation.y = this.walkerYaw + Math.PI;
+      const moveAmt = Math.abs(this.walkerSpeed);
+      if (moveAmt > 0.25) {
+        this.walkerAnimTime += simDt * (sprint ? 11.5 : 7.2);
+        const swing = Math.sin(this.walkerAnimTime) * Math.min(0.68, moveAmt * 0.085);
+        this.walkerRig.leftLeg.rotation.x = swing;
+        this.walkerRig.rightLeg.rotation.x = -swing;
+        this.walkerRig.leftArm.rotation.x = -swing * 0.8;
+        this.walkerRig.rightArm.rotation.x = swing * 0.8;
+        this.walkerRig.root.position.y += Math.abs(Math.sin(this.walkerAnimTime * 2)) * 0.05;
+      } else {
+        this.walkerRig.leftLeg.rotation.x *= 0.8;
+        this.walkerRig.rightLeg.rotation.x *= 0.8;
+        this.walkerRig.leftArm.rotation.x *= 0.8;
+        this.walkerRig.rightArm.rotation.x *= 0.8;
+      }
+      // Landmark discovery & coin pickup while exploring on foot
+      for (const lm of this.track.landmarks) {
+        if (lm.beaconMesh.visible) lm.beaconMesh.rotation.y += simDt * 1.2;
+        if (!lm.discovered) {
+          const dist = Math.hypot(
+            this.walkerPos.x - lm.position.x,
+            this.walkerPos.z - lm.position.z
+          );
+          if (dist < 28) {
+            lm.discovered = true;
+            lm.beaconMesh.visible = false;
+            this.creditsEarned += 150;
+            this.lastDiscoveryName = lm.name;
+            this.lastDiscoveryTimer = 4.2;
+            this.audio.playCrowdCheer();
+            this.audio.playSectorChime(true);
+            this.audio.speakBilingual(
+              `Discovered ${lm.name}! Plus 150 credits.`,
+              `${lm.name} फेला पर्‍यो! १५० क्रेडिट प्राप्त।`,
+              800
+            );
+          }
+        }
+      }
+      for (const coin of this.track.coins) {
+        if (coin.collected) continue;
+        if (coin.mesh.position.distanceTo(this.walkerPos) < 3.2) {
+          coin.collected = true;
+          coin.mesh.visible = false;
+          this.raceCoins += 1;
+          this.coinCombo += 1;
+          this.coinComboTimer = 2.4;
+          this.audio.playCoinPickup(this.coinCombo);
+        }
+      }
+      this.animateCoins(simDt);
+      if (this.hornCooldown > 0) this.hornCooldown -= simDt;
+      if (this.hornActiveTimer > 0) this.hornActiveTimer -= simDt;
+      this.playerRig.tailLightMat.emissiveIntensity = 0.25;
+      this.playerRig.nitroFlame.scale.set(0.01, 0.01, 0.01);
+      this.playerRig.turboFlame.scale.set(0.01, 0.01, 0.01);
+      this.placeEntitiesOnTrack();
+      this.updateWeatherParticles(simDt, this.walkerPos);
+      this.audio.updateEngine(0, 1, false, false, this.weather?.windSpeedKmh ?? 6, 0, this.wetness, 0, this.getCurrentElevationM());
+      return;
+    }
+
     if (this.phase === 'racing' && this.freeRoam) {
       this.raceTimeSec += simDt;
       const vClassFree: VehicleClass = this.bike.vehicleClass ?? 'bike';
-      const isPlaneFree = vClassFree === 'plane';
+      const isPlaneFree = vClassFree === 'plane' || vClassFree === 'heli' || vClassFree === 'jet';
+      const isHeliFree = vClassFree === 'heli';
+      const isJetFree = vClassFree === 'jet';
       const climbPressed = wheeliePressed;
       const descendPressed = this.held.descend || this.touchHeld.descend;
       if (this.turboActive) {
@@ -1763,14 +2321,17 @@ export class RacingEngine {
       }
       const maxMs =
         stats.topSpeedMs *
-        (this.turboActive ? 1.56 : this.boosting ? 1.35 : 1) *
-        (isPlaneFree ? 1.15 : 1);
+        (this.turboActive ? 1.38 : this.boosting ? 1.24 : 1) *
+        (isJetFree ? 1.12 : isPlaneFree ? 1.06 : 1);
       const accelRate =
         34 * stats.accelMult * (this.turboActive ? 2.2 : this.boosting ? 1.9 : 1);
       if (throttle || this.boosting) {
         this.playerSpeed += accelRate * simDt;
       } else if (brake) {
-        this.playerSpeed -= (isPlaneFree ? 24 : 42) * simDt;
+        this.playerSpeed -= (isPlaneFree ? 26 : 42) * simDt;
+      } else if (isHeliFree && this.freeAltAgl > 0.5) {
+        // Helicopter slows smoothly into a crisp aerial hover!
+        this.playerSpeed *= Math.pow(0.45, simDt);
       } else if (isPlaneFree && this.freeAltAgl > 2) {
         this.playerSpeed *= Math.pow(0.92, simDt);
       } else {
@@ -1781,10 +2342,10 @@ export class RacingEngine {
 
       const steerInput = (right ? 1 : 0) - (left ? 1 : 0);
       const turnRate =
-        (isPlaneFree ? 1.25 : 1.72) *
+        (isHeliFree ? 1.95 : isJetFree ? 1.6 : isPlaneFree ? 1.25 : 1.72) *
         stats.handlingMult *
-        (0.32 + Math.min(1, this.playerSpeed / 22) * 0.68);
-      if (this.playerSpeed > 0.6 || Math.abs(steerInput) > 0) {
+        (isHeliFree ? 0.72 : 0.32 + Math.min(1, this.playerSpeed / 22) * 0.68);
+      if (this.playerSpeed > 0.6 || isHeliFree || Math.abs(steerInput) > 0) {
         this.freeYaw -= steerInput * turnRate * simDt;
       }
       const fwdX = -Math.sin(this.freeYaw);
@@ -1792,22 +2353,45 @@ export class RacingEngine {
       this.freePos.x = THREE.MathUtils.clamp(this.freePos.x + fwdX * this.playerSpeed * simDt, -1220, 1220);
       this.freePos.z = THREE.MathUtils.clamp(this.freePos.z + fwdZ * this.playerSpeed * simDt, -1220, 1220);
       const groundY = this.track.groundHeightAt(this.freePos.x, this.freePos.z);
-      // Smoothly lift onto the highway surface if close to the road
       this.freePos.y = groundY;
 
       if (isPlaneFree) {
-        let targetPitch = 0;
-        if (climbPressed || (this.playerSpeed > 32 && this.freeAltAgl < 4 && !descendPressed)) {
-          this.freeAltAgl = Math.min(95, this.freeAltAgl + (climbPressed ? 20 : 10) * simDt);
-          targetPitch = 0.16;
+        if (climbPressed || descendPressed) this.takeoffMode = 'auto';
+        let targetPitch = isHeliFree && throttle ? -0.14 : 0;
+        const autoLift = !isHeliFree && this.playerSpeed > 28 && this.freeAltAgl < 16 && !descendPressed && this.takeoffMode !== 'land';
+        const wantClimb = climbPressed || this.takeoffMode === 'climb' || autoLift;
+        const wantDescend = descendPressed || this.takeoffMode === 'land';
+        if (wantClimb) {
+          const climbCap = this.takeoffMode === 'climb' ? (isJetFree ? 42 : 28) : isJetFree ? 150 : 110;
+          this.freeAltAgl = Math.min(
+            climbCap,
+            this.freeAltAgl + (climbPressed ? (isJetFree ? 32 : 22) : this.takeoffMode === 'climb' ? 18 : 11) * simDt
+          );
+          if (this.takeoffMode === 'climb' && this.freeAltAgl >= climbCap - 0.5) {
+            this.takeoffMode = 'auto';
+          }
+          targetPitch = isHeliFree ? -0.06 : 0.18;
           if (!this.wasAirbornePlane && this.freeAltAgl > 3) {
             this.wasAirbornePlane = true;
-            this.audio.speak('Airborne! Climbing above the Himalayas.', 3500);
+            this.audio.speakBilingual(
+              isHeliFree
+                ? 'Airborne! Hovering over the Himalayas.'
+                : 'Airborne! Climbing above the Himalayas.',
+              isHeliFree ? 'हेलिकप्टर आकाशमा उड्यो!' : 'विमान आकाशमा उड्यो!',
+              3500
+            );
           }
-        } else if (descendPressed) {
-          this.freeAltAgl = Math.max(0, this.freeAltAgl - 22 * simDt);
-          targetPitch = -0.14;
-          if (this.freeAltAgl < 0.8) this.wasAirbornePlane = false;
+        } else if (wantDescend) {
+          this.freeAltAgl = Math.max(0, this.freeAltAgl - 20 * simDt);
+          targetPitch = isHeliFree ? 0.08 : -0.14;
+          if (this.freeAltAgl < 0.25) {
+            this.freeAltAgl = 0;
+            this.wasAirbornePlane = false;
+            if (this.takeoffMode === 'land') {
+              this.takeoffMode = 'auto';
+              this.audio.speakBilingual('Touchdown! Landed safely.', 'सफलतापूर्वक अवतरण भयो।', 2000);
+            }
+          }
         }
         this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, targetPitch, 5, simDt);
       } else {
@@ -1832,6 +2416,23 @@ export class RacingEngine {
       const wRot = (this.playerSpeed * simDt) / 0.36;
       this.playerRig.frontWheel.rotation.x -= wRot;
       this.playerRig.rearWheel.rotation.x -= wRot;
+      this.playerRig.tailLightMat.emissiveIntensity = brake ? 4.6 : 1.15;
+      const blinkOn = Math.sin(this.skyTime * 9) > 0;
+      const leftOn = this.hazardLights || left;
+      const rightOn = this.hazardLights || right;
+      this.turnSignal = this.hazardLights
+        ? 'hazard'
+        : left && !right
+        ? 'left'
+        : right && !left
+        ? 'right'
+        : 'off';
+      if (this.playerRig.leftBlinkMat) {
+        this.playerRig.leftBlinkMat.emissiveIntensity = leftOn && blinkOn ? 4.8 : 0.08;
+      }
+      if (this.playerRig.rightBlinkMat) {
+        this.playerRig.rightBlinkMat.emissiveIntensity = rightOn && blinkOn ? 4.8 : 0.08;
+      }
       const flameScale = this.boosting ? 0.85 + Math.random() * 0.35 : 0.01;
       this.playerRig.nitroFlame.scale.set(flameScale, flameScale, flameScale * 1.45);
       const tFlame = this.turboActive ? 1.05 + Math.random() * 0.45 : 0.01;
@@ -1843,8 +2444,8 @@ export class RacingEngine {
           lm.beaconMesh.rotation.y += simDt * 1.2;
         }
         if (!lm.discovered) {
-          const dx = this.freePos.x - lm.x;
-          const dz = this.freePos.z - lm.z;
+          const dx = this.freePos.x - lm.position.x;
+          const dz = this.freePos.z - lm.position.z;
           const dist = Math.hypot(dx, dz);
           if (dist < (isPlaneFree ? 48 : 32)) {
             lm.discovered = true;
@@ -1854,7 +2455,11 @@ export class RacingEngine {
             this.lastDiscoveryTimer = 4.2;
             this.audio.playCrowdCheer();
             this.audio.playSectorChime(true);
-            this.audio.speak(`Discovered ${lm.name}! Plus 150 credits.`, 800);
+            this.audio.speakBilingual(
+              `Discovered ${lm.name}! Plus 150 credits.`,
+              `${lm.name} फेला पर्‍यो! १५० क्रेडिट प्राप्त।`,
+              800
+            );
           }
         }
       }
@@ -1897,12 +2502,12 @@ export class RacingEngine {
 
       const maxMs =
         stats.topSpeedMs *
-        (this.turboActive ? 1.56 : this.boosting ? 1.35 : 1) *
-        (this.drafting ? 1.1 : 1);
+        (this.turboActive ? 1.38 : this.boosting ? 1.24 : 1) *
+        (this.drafting ? 1.08 : 1);
       const accelRate =
-        36 *
+        34 *
         stats.accelMult *
-        (this.turboActive ? 2.45 : this.boosting ? 2.15 : 1) *
+        (this.turboActive ? 2.2 : this.boosting ? 1.95 : 1) *
         (this.wetness > 0.35 ? 0.94 : 1);
 
       if (throttle || this.boosting) {
@@ -1913,8 +2518,8 @@ export class RacingEngine {
         this.playerSpeed *= Math.pow(0.62, simDt);
       }
 
-      if (Math.abs(this.playerLane) > 0.98 && (this.bike.vehicleClass ?? 'bike') !== 'plane') {
-        this.playerSpeed = Math.max(12, this.playerSpeed - 24 * simDt);
+      if (Math.abs(this.playerLane) > 1.05 && !this.isAircraft()) {
+        this.playerSpeed = Math.max(10, this.playerSpeed - 11 * simDt);
       }
       this.playerSpeed = THREE.MathUtils.clamp(this.playerSpeed, 0, maxMs);
       this.topSpeedReached = Math.max(this.topSpeedReached, this.playerSpeed * 3.6);
@@ -1928,9 +2533,10 @@ export class RacingEngine {
         steerInput * steerResp + this.windPush * 0.19 * (this.playerSpeed / maxMs);
       this.playerLatVel = THREE.MathUtils.damp(this.playerLatVel, targetLatVel, 9.2 * grip, simDt);
       this.playerLane += this.playerLatVel * simDt;
-      if (Math.abs(this.playerLane) > 1.06) {
-        this.playerLane = Math.sign(this.playerLane) * 1.06;
-        this.playerLatVel *= -0.25;
+      // Wide off-road shoulder freedom so vehicles can explore beside the highway
+      if (Math.abs(this.playerLane) > 1.85) {
+        this.playerLane = Math.sign(this.playerLane) * 1.85;
+        this.playerLatVel *= -0.2;
       }
 
       // Drift visual + spark bonus + persistent tire skid marks
@@ -1938,7 +2544,7 @@ export class RacingEngine {
         Math.abs(steerInput) > 0.5 &&
         this.playerSpeed > 32 &&
         Math.abs(this.playerLatVel) > 0.8 &&
-        (this.bike.vehicleClass ?? 'bike') !== 'plane';
+        !this.isAircraft();
       if (this.drifting && Math.random() > 0.55) {
         this.emitSparks(this.playerRig.root.position, 1, 3.2);
       }
@@ -2024,24 +2630,40 @@ export class RacingEngine {
       // Flight altitude control for plane OR wheelie pitch for motorcycles
       const vClassRace: VehicleClass = this.bike.vehicleClass ?? 'bike';
       const isBikeClass = vClassRace === 'bike';
-      const isPlaneClass = vClassRace === 'plane';
+      const isPlaneClass = vClassRace === 'plane' || vClassRace === 'heli' || vClassRace === 'jet';
       const descendPressed = this.held.descend || this.touchHeld.descend;
       if (isPlaneClass) {
+        if (wheeliePressed || descendPressed) this.takeoffMode = 'auto';
         let pPitch = 0;
-        if (wheeliePressed || (this.playerSpeed > 36 && this.freeAltAgl < 4.5 && !descendPressed)) {
-          this.freeAltAgl = Math.min(38, this.freeAltAgl + (wheeliePressed ? 16 : 7.5) * simDt);
+        const autoLiftRace = !descendPressed && this.takeoffMode !== 'land' && this.playerSpeed > 26 && this.freeAltAgl < 11;
+        const wantClimbRace = wheeliePressed || this.takeoffMode === 'climb' || autoLiftRace;
+        const wantDescendRace = descendPressed || this.takeoffMode === 'land';
+        if (wantClimbRace) {
+          const cap = this.takeoffMode === 'climb' ? 22 : 38;
+          this.freeAltAgl = Math.min(cap, this.freeAltAgl + (wheeliePressed ? 16 : 12) * simDt);
+          if (this.takeoffMode === 'climb' && this.freeAltAgl >= cap - 0.5) {
+            this.takeoffMode = 'auto';
+          }
           pPitch = 0.14;
           if (!this.wasAirbornePlane && this.freeAltAgl > 3.5) {
             this.wasAirbornePlane = true;
-            this.audio.speak('Airborne! Climbing above the Himalayas.', 3500);
+            this.audio.speakBilingual(
+              'Airborne! Flying over the Himalayas.',
+              'विमान आकाशमा उड्यो!',
+              3500
+            );
           }
-        } else if (descendPressed) {
+        } else if (wantDescendRace) {
           this.freeAltAgl = Math.max(0, this.freeAltAgl - 18 * simDt);
           pPitch = -0.12;
-          if (this.freeAltAgl < 0.8) this.wasAirbornePlane = false;
+          if (this.freeAltAgl < 0.25) {
+            this.freeAltAgl = 0;
+            this.wasAirbornePlane = false;
+            if (this.takeoffMode === 'land') this.takeoffMode = 'auto';
+          }
         } else if (this.freeAltAgl > 0.5) {
-          // Gentle cruise leveling so plane flies effortlessly over road hazards
-          this.freeAltAgl = THREE.MathUtils.damp(this.freeAltAgl, Math.max(6, this.freeAltAgl), 0.35, simDt);
+          // Gentle cruise leveling so aircraft fly smoothly over road hazards
+          this.freeAltAgl = THREE.MathUtils.damp(this.freeAltAgl, Math.max(9, this.freeAltAgl), 0.35, simDt);
         }
         this.playerWheelie = THREE.MathUtils.damp(this.playerWheelie, pPitch, 5, simDt);
       } else {
@@ -2088,7 +2710,11 @@ export class RacingEngine {
             this.lap += 1;
             this.audio.playLapChime();
             if (this.lap === this.stage.laps) {
-              this.audio.speak('Final lap! Push to the apex!', 2500);
+              this.audio.speakBilingual(
+                'Final lap! Push to the apex!',
+                'अन्तिम राउन्ड! पूरा गतिमा दौडाउनुहोस्!',
+                2500
+              );
             }
             // Respawn coins for the next lap for continuous Subway Surfers-style coin runs
             for (const c of this.track.coins) {
@@ -2127,7 +2753,23 @@ export class RacingEngine {
       const wheelRot = (this.playerSpeed * simDt) / 0.36;
       this.playerRig.frontWheel.rotation.x -= wheelRot;
       this.playerRig.rearWheel.rotation.x -= wheelRot;
-      this.playerRig.tailLightMat.emissiveIntensity = brake ? 4.2 : 1.15;
+      this.playerRig.tailLightMat.emissiveIntensity = brake ? 4.6 : 1.15;
+      const blinkOn = Math.sin(this.skyTime * 9) > 0;
+      const leftOn = this.hazardLights || left;
+      const rightOn = this.hazardLights || right;
+      this.turnSignal = this.hazardLights
+        ? 'hazard'
+        : left && !right
+        ? 'left'
+        : right && !left
+        ? 'right'
+        : 'off';
+      if (this.playerRig.leftBlinkMat) {
+        this.playerRig.leftBlinkMat.emissiveIntensity = leftOn && blinkOn ? 4.8 : 0.08;
+      }
+      if (this.playerRig.rightBlinkMat) {
+        this.playerRig.rightBlinkMat.emissiveIntensity = rightOn && blinkOn ? 4.8 : 0.08;
+      }
       const flameScale = this.boosting ? 0.85 + Math.random() * 0.35 : 0.01;
       this.playerRig.nitroFlame.scale.set(flameScale, flameScale, flameScale * 1.45);
       const tFlame = this.turboActive ? 1.05 + Math.random() * 0.45 : 0.01;
@@ -2179,8 +2821,8 @@ export class RacingEngine {
       }
       const vClassNow: VehicleClass = this.bike.vehicleClass ?? 'bike';
       const pickupLat =
-        vClassNow === 'plane'
-          ? 4.5
+        this.isAircraft(vClassNow)
+          ? 5.2
           : vClassNow === 'bus'
           ? 2.85
           : vClassNow === 'truck'
@@ -2286,7 +2928,7 @@ export class RacingEngine {
         r.rig.frontWheel.rotation.x -= wr;
         r.rig.rearWheel.rotation.x -= wr;
 
-        if (this.phase === 'racing' && !this.freeRoam && vCls !== 'plane') {
+        if (this.phase === 'racing' && !this.freeRoam && !this.isAircraft(vCls)) {
           const ds = Math.abs(r.s - this.playerS);
           const roadHalfUsable = this.track.halfWidth - 1.4;
           const dLat = Math.abs((r.lane - this.playerLane) * roadHalfUsable);
@@ -2302,16 +2944,31 @@ export class RacingEngine {
       }
     }
 
-    // Update Moving Nepali Highway Traffic (Trucks, Tourist Buses, Jeeps & Crossing Yaks)
+    // Update Moving Nepali Highway Traffic (obey red lights, flash brake lights & turn blinkers!)
     const roadHalfUsable = this.track.halfWidth - 1.4;
+    const tBlinkOn = Math.sin(this.skyTime * 8.5) > 0;
     this.yakAhead = false;
     for (const t of this.traffic) {
+      let trafficBraking = false;
+      if (t.rig.kind !== 'yak' && this.track.trafficSignals.length > 0) {
+        const tSampleLen = this.track.samples.length;
+        for (const sig of this.track.trafficSignals) {
+          const sigS = (sig.sampleIndex / tSampleLen) * totalLen;
+          const dsSig = this.track.isClosed
+            ? (sigS - t.s + totalLen) % totalLen
+            : sigS - t.s;
+          if (sig.state === 'red' && dsSig > 4 && dsSig < 20) {
+            trafficBraking = true;
+            break;
+          }
+        }
+      }
+      const effSpeed = trafficBraking ? 0 : t.speed;
       t.s = this.track.isClosed
-        ? (t.s + t.speed * simDt) % totalLen
-        : (t.s + t.speed * simDt) % Math.max(100, totalLen - 20);
+        ? (t.s + effSpeed * simDt) % totalLen
+        : (t.s + effSpeed * simDt) % Math.max(100, totalLen - 20);
 
       if (t.rig.kind === 'yak') {
-        // Yaks slowly wander / cross across the mountain pass highway
         t.lane = Math.sin(this.raceTimeSec * 0.45 + t.phaseOffset) * 0.72;
         if (!this.freeRoam) {
           const dsAhead = this.track.isClosed
@@ -2321,14 +2978,29 @@ export class RacingEngine {
             this.yakAhead = true;
             if (this.yakWarnCooldown <= 0 && dsAhead < 55) {
               this.yakWarnCooldown = 11;
-              this.audio.speak('Watch out! Yak crossing ahead.', 4500, 1.08);
+              this.audio.speakBilingual(
+                'Watch out! Yak crossing ahead.',
+                'सावधान! अगाडि चौँरी गाई बाटो काट्दैछ।',
+                4500,
+                1.08
+              );
             }
           }
         }
       } else {
         t.rig.wheels.forEach((w) => {
-          w.rotation.x -= (t.speed * simDt) / 0.45;
+          w.rotation.x -= (effSpeed * simDt) / 0.45;
         });
+        if (t.rig.brakeMat) {
+          t.rig.brakeMat.emissiveIntensity = trafficBraking ? 4.4 : 0.7;
+        }
+        const laneShift = t.lane - t.baseLane;
+        if (t.rig.leftBlinkMat) {
+          t.rig.leftBlinkMat.emissiveIntensity = laneShift < -0.08 && tBlinkOn ? 4.5 : 0.1;
+        }
+        if (t.rig.rightBlinkMat) {
+          t.rig.rightBlinkMat.emissiveIntensity = laneShift > 0.08 && tBlinkOn ? 4.5 : 0.1;
+        }
       }
 
       if (this.phase === 'racing' && !this.freeRoam && this.playerAirY + this.freeAltAgl < 1.8) {
@@ -2346,8 +3018,92 @@ export class RacingEngine {
           this.hitFlash = 0.95;
           this.audio.playImpact(1.0);
           this.emitSparks(this.playerRig.root.position, 24, 12);
+          this.issueCitation('collision');
         }
       }
+    }
+
+    // Nepal Traffic Police Signal Checks, Speed Radar & GTA5-style Pursuit AI
+    this.activeSignalState = null;
+    if (this.citationTimer > 0) {
+      this.citationTimer = Math.max(0, this.citationTimer - dt);
+      if (this.citationTimer <= 0) this.lastCitation = null;
+    }
+    if (this.signalCheckCooldown > 0) this.signalCheckCooldown -= dt;
+    if (this.phase === 'racing' && this.track.trafficSignals.length > 0 && this.freeAltAgl < 3.5) {
+      const pPos = this.playerRig.root.position;
+      const spdKmh = this.playerSpeed * 3.6;
+      for (const sig of this.track.trafficSignals) {
+        const dist = pPos.distanceTo(sig.position);
+        if (dist < 68) {
+          this.activeSignalState = sig.state;
+        }
+        if (dist < 8.5 && this.signalCheckCooldown <= 0) {
+          if (sig.state === 'red' && spdKmh > 28) {
+            this.signalCheckCooldown = 5.5;
+            this.issueCitation('redlight');
+          } else if (spdKmh > 135) {
+            this.signalCheckCooldown = 5.5;
+            this.issueCitation('overspeed');
+          }
+        }
+      }
+    }
+    if (this.phase === 'racing' && this.wantedLevel > 0) {
+      this.wantedCooldown -= dt;
+      if (this.wantedCooldown <= 0) {
+        this.wantedLevel = Math.max(0, this.wantedLevel - 1);
+        this.wantedCooldown = 11;
+        if (this.wantedLevel === 0) {
+          for (const pu of this.policeUnits) {
+            pu.active = false;
+            pu.rig.root.visible = false;
+          }
+          this.audio.speakBilingual(
+            'Police pursuit evaded. Stay safe on the highway.',
+            'प्रहरी खोज समाप्त भयो। सुरक्षित सवारी चलाउनुहोस्।',
+            1200
+          );
+        }
+      }
+    }
+    for (let pi = 0; pi < this.policeUnits.length; pi++) {
+      const pu = this.policeUnits[pi];
+      if (!pu.active || this.wantedLevel <= 0) continue;
+      if (this.freeRoam) {
+        const dx = this.freePos.x - pu.pos.x;
+        const dz = this.freePos.z - pu.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const targetYaw = Math.atan2(-dx, -dz);
+        const deltaYaw = Math.atan2(Math.sin(targetYaw - pu.yaw), Math.cos(targetYaw - pu.yaw));
+        pu.yaw += THREE.MathUtils.clamp(deltaYaw, -2.4 * simDt, 2.4 * simDt);
+        const chaseSpd = Math.min(64, Math.max(16, this.playerSpeed * 1.06 + 4));
+        pu.speed = dist > 9 ? chaseSpd : Math.max(0, this.playerSpeed * 0.9);
+        pu.pos.x += -Math.sin(pu.yaw) * pu.speed * simDt;
+        pu.pos.z += -Math.cos(pu.yaw) * pu.speed * simDt;
+        pu.pos.y = this.track.groundHeightAt(pu.pos.x, pu.pos.z);
+        pu.rig.root.position.copy(pu.pos);
+        pu.rig.root.rotation.set(0, pu.yaw, 0);
+      } else {
+        const targetS = (this.playerS - 11 - pi * 9 + totalLen) % totalLen;
+        const dsRaw = targetS - pu.s;
+        const dsMod = this.track.isClosed
+          ? ((dsRaw + totalLen * 1.5) % totalLen) - totalLen * 0.5
+          : dsRaw;
+        pu.speed = THREE.MathUtils.clamp(this.playerSpeed + dsMod * 1.25, 14, 72);
+        pu.s = this.track.isClosed
+          ? (pu.s + pu.speed * simDt + totalLen) % totalLen
+          : THREE.MathUtils.clamp(pu.s + pu.speed * simDt, 0, totalLen);
+        pu.lane = THREE.MathUtils.damp(pu.lane, this.playerLane + (pi === 0 ? -0.22 : 0.22), 2.8, simDt);
+        this.track.sampleAt(pu.s, _pos, _tan, _right);
+        const latOff = pu.lane * roadHalfUsable;
+        pu.rig.root.position.set(_pos.x + _right.x * latOff, _pos.y, _pos.z + _right.z * latOff);
+        pu.rig.root.rotation.set(0, Math.atan2(-_tan.x, -_tan.z), 0);
+      }
+      pu.rig.wheels.forEach((w) => {
+        w.rotation.x -= (pu.speed * simDt) / 0.45;
+      });
+      updatePoliceLightbar(pu.rig, this.skyTime, true);
     }
 
     // Update sparks pool
@@ -2416,11 +3172,13 @@ export class RacingEngine {
       this.phase === 'racing',
       this.boosting || this.turboActive,
       this.weather?.windSpeedKmh ?? 6,
-      screech,
+      this.isAircraft() ? 0 : screech,
       this.wetness,
-      splashLevel,
+      this.isAircraft() || this.freeAltAgl > 0.8 ? 0 : splashLevel,
       this.getCurrentElevationM(),
-      timeScale
+      timeScale,
+      this.bike.vehicleClass ?? 'bike',
+      this.bike.id === 'sajha-ev-bus'
     );
   }
 
@@ -2540,10 +3298,13 @@ export class RacingEngine {
     this.creditsEarned = baseReward + weatherBonus + overtakeBonus + this.stage.difficulty * 35;
     this.audio.playFinishFanfare(pos === 1);
     this.audio.playCrowdCheer();
-    this.audio.speak(
+    this.audio.speakBilingual(
       pos === 1
-        ? `Victory! First place finish in ${this.stage.title}!`
-        : `Finish! Position ${pos} in ${this.stage.title}.`,
+        ? `Victory! First place finish in ${this.stage.name}!`
+        : `Finish! Position ${pos} in ${this.stage.name}.`,
+      pos === 1
+        ? `बधाई छ! तपाईं प्रथम स्थानमा विजयी हुनुभयो!`
+        : `दौड समाप्त! तपाईंको स्थान ${pos} रह्यो।`,
       600
     );
     this.emitHud();
@@ -2596,10 +3357,24 @@ export class RacingEngine {
 
     if (this.phase === 'title') {
       const vc: VehicleClass = this.bike.vehicleClass ?? 'bike';
-      const ang = this.titlePanTime * (this.showroomMode ? 0.55 : 0.22) + 0.68;
+      const isAir = this.isAircraft(vc);
+      // Align showroom angles relative to vehicle forward heading (_tan)
+      const baseYaw = Math.atan2(_tan.x, _tan.z);
+      const ang =
+        this.showroomAngle === 'front'
+          ? baseYaw + 0.08
+          : this.showroomAngle === 'side'
+          ? baseYaw + Math.PI * 0.5
+          : this.showroomAngle === 'rear'
+          ? baseYaw + Math.PI + 0.08
+          : baseYaw + this.titlePanTime * (this.showroomMode ? 0.52 : 0.2) + 0.68;
       const classDistBoost =
-        vc === 'plane'
-          ? 7.8
+        vc === 'jet'
+          ? 7.2
+          : vc === 'heli'
+          ? 8.4
+          : vc === 'plane'
+          ? 8.8
           : vc === 'bus'
           ? 6.4
           : vc === 'truck'
@@ -2610,7 +3385,7 @@ export class RacingEngine {
           ? 1.25
           : 0;
       const classHeightBoost =
-        vc === 'plane'
+        isAir
           ? 2.2
           : vc === 'bus'
           ? 1.85
@@ -2621,7 +3396,7 @@ export class RacingEngine {
           : vc === 'car'
           ? -0.15
           : 0;
-      const dist = (this.showroomMode ? 3.95 : 5.5) + classDistBoost;
+      const dist = (this.showroomMode ? 4.1 : 5.6) + classDistBoost;
       _camDesired.set(
         bikePos.x + Math.sin(ang) * dist,
         bikePos.y +
@@ -2629,10 +3404,10 @@ export class RacingEngine {
           classHeightBoost,
         bikePos.z + Math.cos(ang) * dist
       );
-      this.camera.position.lerp(_camDesired, 1 - Math.exp(-4.5 * dt));
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-6.5 * dt));
       _camLook.set(
         bikePos.x,
-        bikePos.y + (this.showroomMode ? 0.92 : 1.15) + classHeightBoost * 0.55,
+        bikePos.y + (this.showroomMode ? 0.95 : 1.15) + classHeightBoost * 0.55,
         bikePos.z
       );
       this.camera.lookAt(_camLook);
@@ -2694,36 +3469,38 @@ export class RacingEngine {
       return;
     }
 
+    // Dedicated smooth third-person camera when exploring Nepal on foot
+    if (this.onFoot && this.walkerRig && this.phase === 'racing') {
+      const wf = _vA.set(-Math.sin(this.walkerYaw), 0, -Math.cos(this.walkerYaw));
+      const lookDir =
+        this.cameraMode === 'front' ? 1 : this.cameraMode === 'lookback' ? -1 : -1;
+      const dist = this.cameraMode === 'front' ? 3.8 : 5.1;
+      _camDesired.copy(this.walkerPos).addScaledVector(wf, this.cameraMode === 'front' ? dist : -dist);
+      _camDesired.y += 2.65;
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-10 * dt));
+      _camLook.copy(this.walkerPos).addScaledVector(wf, this.cameraMode === 'front' ? 0 : 4 * -lookDir);
+      _camLook.y += 1.55;
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(_camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 58, 7, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     // Use player's true forward heading during free roam
     const fwd = this.freeRoam
       ? _vA.set(-Math.sin(this.freeYaw), 0, -Math.cos(this.freeYaw))
       : _vA.copy(_tan);
 
-    if (this.cameraMode === 'cockpit') {
-      const vcCockpit: VehicleClass = this.bike.vehicleClass ?? 'bike';
-      const eyeY =
-        vcCockpit === 'plane' ? 2.25 : vcCockpit === 'bus' ? 2.45 : vcCockpit === 'truck' ? 2.55 : 1.46;
-      const fwdOff = vcCockpit === 'plane' ? 1.25 : vcCockpit === 'bus' ? 3.6 : -0.08;
-      _camDesired.copy(bikePos).addScaledVector(fwd, fwdOff);
-      _camDesired.y += eyeY;
-      this.camera.position.lerp(_camDesired, 1 - Math.exp(-26 * dt));
-      _camLook.copy(bikePos).addScaledVector(fwd, 18);
-      _camLook.y += eyeY - 0.16 + this.playerWheelie * 3.5;
-      this.camera.lookAt(_camLook);
-      this.camera.fov = THREE.MathUtils.damp(
-        this.camera.fov,
-        68 + (this.boosting ? 8 : 0),
-        7,
-        dt
-      );
-      this.camera.updateProjectionMatrix();
-      return;
-    }
-
     const vc: VehicleClass = this.bike.vehicleClass ?? 'bike';
+    const isAir = this.isAircraft(vc);
     const extraBack =
-      vc === 'plane'
-        ? 9.2
+      vc === 'jet'
+        ? 8.5
+        : vc === 'heli'
+        ? 9.6
+        : vc === 'plane'
+        ? 10.2
         : vc === 'bus'
         ? 6.6
         : vc === 'truck'
@@ -2734,7 +3511,7 @@ export class RacingEngine {
         ? 1.0
         : 0;
     const extraH =
-      vc === 'plane'
+      isAir
         ? 2.6
         : vc === 'bus'
         ? 2.35
@@ -2745,13 +3522,85 @@ export class RacingEngine {
         : vc === 'car'
         ? -0.18
         : 0;
+
+    if (this.cameraMode === 'cockpit') {
+      const eyeY =
+        vc === 'jet'
+          ? 1.85
+          : vc === 'heli'
+          ? 2.1
+          : vc === 'plane'
+          ? 2.25
+          : vc === 'bus'
+          ? 2.45
+          : vc === 'truck'
+          ? 2.55
+          : vc === 'suv'
+          ? 1.55
+          : vc === 'car'
+          ? 1.18
+          : 1.46;
+      const fwdOff =
+        vc === 'jet'
+          ? 2.4
+          : vc === 'heli'
+          ? 1.65
+          : vc === 'plane'
+          ? 1.25
+          : vc === 'bus'
+          ? 3.6
+          : vc === 'truck'
+          ? 1.8
+          : -0.08;
+      _camDesired.copy(bikePos).addScaledVector(fwd, fwdOff);
+      _camDesired.y += eyeY;
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-26 * dt));
+      _camLook.copy(bikePos).addScaledVector(fwd, 20);
+      _camLook.y += eyeY - 0.16 + this.playerWheelie * 3.5;
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(_camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 68 + (this.boosting ? 8 : 0), 7, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.cameraMode === 'front') {
+      // Front-facing cinematic view placed ahead looking straight back at the vehicle & rider
+      const frontDist = 4.6 + extraBack * 0.78;
+      _camDesired.copy(bikePos).addScaledVector(fwd, frontDist);
+      _camDesired.y += 1.65 + extraH * 0.52;
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-10 * dt));
+      _camLook.copy(bikePos);
+      _camLook.y += 1.1 + extraH * 0.45;
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(_camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 54, 6, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.cameraMode === 'lookback') {
+      // Rear-view mirror camera looking backward at traffic & rivals chasing behind
+      const fwdOff = vc === 'bus' ? -4.2 : vc === 'truck' ? -3.0 : isAir ? -4.8 : -1.4;
+      _camDesired.copy(bikePos).addScaledVector(fwd, fwdOff);
+      _camDesired.y += 2.15 + extraH * 0.65;
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-14 * dt));
+      _camLook.copy(bikePos).addScaledVector(fwd, -26);
+      _camLook.y += 1.15 + extraH * 0.25;
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(_camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 64, 7, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     const backDist =
-      (this.cameraMode === 'chase' ? 6.6 : this.cameraMode === 'close' ? 4.35 : 1.1) +
-      (this.cameraMode === 'low' ? extraBack * 0.25 : extraBack);
+      (this.cameraMode === 'chase' ? 6.6 : this.cameraMode === 'close' ? 4.35 : -0.95) +
+      (this.cameraMode === 'hood' ? -extraBack * 0.28 : extraBack);
     const height =
-      (this.cameraMode === 'chase' ? 3.15 : this.cameraMode === 'close' ? 2.2 : 1.38) +
-      (this.cameraMode === 'low' ? extraH * 0.35 : extraH);
-    const lookAhead = this.cameraMode === 'low' ? 18 : 10;
+      (this.cameraMode === 'chase' ? 3.15 : this.cameraMode === 'close' ? 2.2 : 1.52) +
+      (this.cameraMode === 'hood' ? extraH * 0.45 : extraH);
+    const lookAhead = this.cameraMode === 'hood' ? 24 : 12;
 
     _camDesired.copy(bikePos).addScaledVector(fwd, -backDist);
     _camDesired.y += height;
@@ -2761,22 +3610,22 @@ export class RacingEngine {
       _camDesired.y += (Math.random() - 0.5) * this.shakeIntensity * 0.45;
     }
 
-    const smooth = this.cameraMode === 'low' ? 18 : 8.5;
+    const smooth = this.cameraMode === 'hood' ? 20 : 8.5;
     this.camera.position.lerp(_camDesired, 1 - Math.exp(-smooth * dt));
 
     _camLook.copy(bikePos).addScaledVector(fwd, lookAhead);
-    _camLook.y += (this.cameraMode === 'low' ? 1.1 : 1.45) + extraH * 0.4;
+    _camLook.y += (this.cameraMode === 'hood' ? 1.25 : 1.45) + extraH * 0.4;
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(_camLook);
     // Authentic MotoGP/Asphalt lean roll banking during high-speed hairpins & flight turns
-    const bankScale = vc === 'bike' || vc === 'plane' ? 0.22 : 0.09;
+    const bankScale = vc === 'bike' || isAir ? 0.22 : 0.09;
     const bank = THREE.MathUtils.clamp(-this.playerLean * bankScale, -0.14, 0.14);
     this.camera.rotateZ(bank);
 
     const targetFov =
       58 +
       Math.min(18, (this.playerSpeed / 62) * 14) +
-      (this.turboActive ? 17 : this.boosting ? 9 : 0);
+      (this.turboActive ? 16 : this.boosting ? 8 : 0);
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
     this.camera.updateProjectionMatrix();
   }
@@ -2825,7 +3674,10 @@ export class RacingEngine {
       const p = this.track.projectToMinimap(r.rig.root.position.x, r.rig.root.position.z);
       minimapDots.push({ x: p.x, y: p.y, isPlayer: false, color: r.color });
     }
-    if (this.playerRig) {
+    if (this.onFoot && this.walkerRig) {
+      const pp = this.track.projectToMinimap(this.walkerPos.x, this.walkerPos.z);
+      minimapDots.push({ x: pp.x, y: pp.y, isPlayer: true, color: '#22c55e' });
+    } else if (this.playerRig) {
       const pp = this.track.projectToMinimap(
         this.playerRig.root.position.x,
         this.playerRig.root.position.z
@@ -2861,8 +3713,8 @@ export class RacingEngine {
     this.onHudUpdate({
       phase: this.phase,
       countdownVal: Math.ceil(this.countdownTimer),
-      speedKmh,
-      gear,
+      speedKmh: this.onFoot ? Math.round(Math.abs(this.walkerSpeed) * 3.6) : speedKmh,
+      gear: this.onFoot ? 1 : gear,
       position: this.phase === 'replay' && currReplayFrame ? currReplayFrame.playerPosition : this.computePosition(),
       totalRacers: this.rivals.length + 1,
       lap: Math.min(this.lap, this.stage.laps),
@@ -2926,6 +3778,58 @@ export class RacingEngine {
       discoveredCount: this.track.landmarks.filter((l) => l.discovered).length,
       totalLandmarks: this.track.landmarks.length,
       lastDiscoveryName: this.lastDiscoveryName,
+      voiceLang: this.voiceLang,
+      wantedLevel: this.wantedLevel,
+      fineTotalCr: this.fineTotalCr,
+      lastCitation: this.lastCitation,
+      activeSignalState: this.activeSignalState,
+      turnSignal: this.turnSignal,
+      policeChasing: this.wantedLevel > 0 && this.phase === 'racing',
+      ...(() => {
+        const originC = CITY_BY_ID[this.stage.originId];
+        const destC = CITY_BY_ID[this.stage.destinationId];
+        const frac = this.freeRoam
+          ? 0.5
+          : THREE.MathUtils.clamp(playerTotalDist / Math.max(1, totalRaceLen), 0, 1);
+        const activePos = this.onFoot && this.walkerRig
+          ? this.walkerPos
+          : this.playerRig?.root.position;
+        const worldOffLat = ((activePos?.z ?? 0) / 111000) * -2.2;
+        const worldOffLng = ((activePos?.x ?? 0) / 98000) * 2.2;
+        const baseLat = originC && destC ? originC.lat + (destC.lat - originC.lat) * frac : 27.7172;
+        const baseLng = originC && destC ? originC.lng + (destC.lng - originC.lng) * frac : 85.324;
+        const rawYaw = this.onFoot ? this.walkerYaw : this.playerRig?.root.rotation.y ?? 0;
+        const headingDeg = ((Math.round((-rawYaw * 180) / Math.PI) % 360) + 360) % 360;
+        let nearAirportHangar = false;
+        let nearbyShop: { id: string; name: string; subtitle: string; kind: 'shop' | 'fuel' } | null = null;
+        if (this.track && activePos && this.phase === 'racing') {
+          const px = activePos.x;
+          const pz = activePos.z;
+          const da = Math.hypot(px - this.track.airport.center.x, pz - this.track.airport.center.z);
+          if (da < 118 && this.freeAltAgl < 18) nearAirportHangar = true;
+          let bestD = 32;
+          for (const s of this.track.shops) {
+            const ds = Math.hypot(px - s.position.x, pz - s.position.z);
+            if (ds < bestD && this.freeAltAgl < 12) {
+              bestD = ds;
+              nearbyShop = { id: s.id, name: s.name, subtitle: s.subtitle, kind: s.kind };
+            }
+          }
+        }
+        const nearParkedVehicle = this.onFoot
+          ? Math.hypot(this.walkerPos.x - this.freePos.x, this.walkerPos.z - this.freePos.z) <= 18
+          : false;
+        return {
+          gpsLat: Number((baseLat + worldOffLat).toFixed(4)),
+          gpsLng: Number((baseLng + worldOffLng).toFixed(4)),
+          headingDeg,
+          nearAirportHangar,
+          nearbyShop,
+          musicTrack: this.audio.getMusicTrack(),
+          onFoot: this.onFoot,
+          nearParkedVehicle,
+        };
+      })(),
     });
   }
 
@@ -2967,19 +3871,52 @@ export class RacingEngine {
     if (this.track?.people.length) {
       animateNepalPeople(this.track.people, this.skyTime);
     }
-    // Spin aircraft propellers & strobe navigation lights
+    if (this.track?.birds.length) {
+      animateHimalayanBirds(this.track.birds, this.skyTime);
+    }
+    if (this.track?.trafficSignals.length) {
+      updateTrafficSignals(this.track.trafficSignals, this.skyTime);
+    }
+    if (this.phase === 'racing' || this.phase === 'title') {
+      this.audio.maybePlayBirdsong(this.wetness);
+    }
+    this.audio.updateSiren(this.phase === 'racing' && this.wantedLevel > 0, this.skyTime);
+    // Spin aircraft propellers, helicopter main/tail rotors, airport ATC radar & strobe lights
     const propSpin = dt * (18 + this.playerSpeed * 0.65);
+    const rotorSpin = dt * (14 + this.playerSpeed * 0.35 + (this.freeAltAgl > 0.5 ? 12 : 0));
     if (this.playerRig?.propellers?.length) {
       for (const p of this.playerRig.propellers) p.rotation.z += propSpin;
+    }
+    if (this.playerRig?.mainRotors?.length) {
+      for (const mr of this.playerRig.mainRotors) mr.rotation.y += rotorSpin;
+    }
+    if (this.playerRig?.tailRotors?.length) {
+      for (const tr of this.playerRig.tailRotors) tr.rotation.x += rotorSpin * 1.9;
     }
     if (this.playerRig?.navLightMats?.length) {
       const pulse = Math.sin(this.skyTime * 8) > 0.65 ? 4.5 : 1.0;
       for (const m of this.playerRig.navLightMats) m.emissiveIntensity = pulse;
     }
+    if (this.track?.airport) {
+      this.track.airport.radarDish.rotation.y += dt * 1.3;
+      this.track.airport.beaconMat.emissiveIntensity = Math.sin(this.skyTime * 5) > 0.2 ? 4.2 : 0.4;
+      this.track.airport.windSock.rotation.y = Math.sin(this.skyTime * 1.7) * 0.28;
+      for (const pr of this.track.airport.parkedRotors) {
+        pr.rotation.y += dt * 1.6;
+      }
+    }
     for (const r of this.rivals) {
       if (r.rig.propellers?.length) {
         const rs = dt * (18 + r.speed * 0.65);
         for (const p of r.rig.propellers) p.rotation.z += rs;
+      }
+      if (r.rig.mainRotors?.length) {
+        const rr = dt * (18 + r.speed * 0.35);
+        for (const mr of r.rig.mainRotors) mr.rotation.y += rr;
+      }
+      if (r.rig.tailRotors?.length) {
+        const rt = dt * (28 + r.speed * 0.5);
+        for (const tr of r.rig.tailRotors) tr.rotation.x += rt;
       }
       if (r.rig.navLightMats?.length) {
         const pulse = Math.sin(this.skyTime * 8 + r.s) > 0.65 ? 4.0 : 1.0;
@@ -3048,8 +3985,23 @@ export class RacingEngine {
     if (e.code === 'KeyT' && !e.repeat && this.phase === 'racing') {
       this.toggleSlowMo();
     }
+    if (e.code === 'KeyX' && !e.repeat) {
+      this.toggleHazardLights();
+    }
+    if (e.code === 'KeyK' && !e.repeat && this.wantedLevel > 0) {
+      this.payPoliceFine();
+    }
+    if (e.code === 'KeyG' && !e.repeat) {
+      this.spawnAtAirport();
+    }
+    if (e.code === 'KeyU' && !e.repeat && this.phase === 'racing') {
+      this.toggleOnFoot();
+    }
     if (e.code === 'KeyC' && !e.repeat) {
       this.cycleCamera();
+    }
+    if (e.code === 'KeyV' && !e.repeat && this.phase === 'racing') {
+      this.setCameraMode(this.cameraMode === 'lookback' ? 'chase' : 'lookback');
     }
     if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
       if (this.phase === 'racing' || this.phase === 'countdown' || this.phase === 'paused') {

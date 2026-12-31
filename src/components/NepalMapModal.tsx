@@ -39,11 +39,19 @@ import {
   type TerrainBiome,
   type WeatherOverride,
 } from '../data/nepalCities';
+import { LiveSatelliteNepalMap } from './LiveSatelliteNepalMap';
 
 interface CityIntelResponse {
   cityId: string;
   summary: string;
   places: Array<{ name?: string; url: string }>;
+}
+
+interface PlayerGpsLocation {
+  lat: number;
+  lng: number;
+  headingDeg: number;
+  onFoot?: boolean;
 }
 
 interface NepalMapModalProps {
@@ -59,14 +67,27 @@ interface NepalMapModalProps {
   records: Record<string, StageRecord>;
   weatherOverride: WeatherOverride;
   onChangeWeatherOverride: (ov: WeatherOverride) => void;
+  playerGps?: PlayerGpsLocation | null;
 }
 
 const ROUTE_CACHE_KEY = 'himalaya-apex-route-cache-v2';
+const ROUTE_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30-day caching limit per Google Maps Service Specific Terms
+
+type CachedRouteEntry = RouteMetrics & { cachedAt?: number };
 
 function loadCachedRoutes(): Record<string, RouteMetrics> {
   try {
     const raw = localStorage.getItem(ROUTE_CACHE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CachedRouteEntry>;
+    const now = Date.now();
+    const valid: Record<string, RouteMetrics> = {};
+    for (const [k, entry] of Object.entries(parsed)) {
+      if (!entry.cachedAt || now - entry.cachedAt < ROUTE_CACHE_MAX_AGE_MS) {
+        valid[k] = entry;
+      }
+    }
+    return valid;
   } catch {
     return {};
   }
@@ -74,8 +95,8 @@ function loadCachedRoutes(): Record<string, RouteMetrics> {
 
 function saveCachedRoute(key: string, metrics: RouteMetrics) {
   try {
-    const all = loadCachedRoutes();
-    all[key] = metrics;
+    const all = loadCachedRoutes() as Record<string, CachedRouteEntry>;
+    all[key] = { ...metrics, cachedAt: Date.now() };
     localStorage.setItem(ROUTE_CACHE_KEY, JSON.stringify(all));
   } catch {
     // Ignore quota errors
@@ -128,6 +149,8 @@ interface RouteOverlayProps {
   onRouteMetrics: (metrics: RouteMetrics | null, error: string | null) => void;
 }
 
+// Modern Routes library (no legacy DirectionsService):
+// https://developers.google.com/maps/documentation/javascript/routes?utm_campaign=gmp_mcp_codeassist_v1_aistudio
 /** Computes & draws the real highway route using the modern Routes library (no legacy DirectionsService). */
 function RouteOverlay({
   origin,
@@ -200,7 +223,7 @@ function RouteOverlay({
           onMetricsRef.current(null, 'No road route available between these mountain cities.');
           return;
         }
-        const lines = primaryRoute.createPolylines();
+        const lines = primaryRoute.createPolylines?.() ?? [];
         lines.forEach((poly: PolylineLike) => {
           poly.setOptions({
             strokeColor: '#d49428',
@@ -255,6 +278,33 @@ function RouteOverlay({
       polylinesRef.current = [];
     };
   }, []);
+
+  return null;
+}
+
+/** Provides quick live GPS recenter and full-Nepal overview controls inside the Google Map. */
+function MapCameraControls({
+  playerGps,
+  focusToken,
+  resetToken,
+}: {
+  playerGps?: PlayerGpsLocation | null;
+  focusToken: number;
+  resetToken: number;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map || !playerGps || focusToken === 0) return;
+    map.panTo({ lat: playerGps.lat, lng: playerGps.lng });
+    map.setZoom(12);
+  }, [map, playerGps, focusToken]);
+
+  useEffect(() => {
+    if (!map || resetToken === 0) return;
+    map.panTo({ lat: 28.15, lng: 84.15 });
+    map.setZoom(7);
+  }, [map, resetToken]);
 
   return null;
 }
@@ -333,6 +383,7 @@ export function NepalMapModal({
   records,
   weatherOverride,
   onChangeWeatherOverride,
+  playerGps,
 }: NepalMapModalProps) {
   const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
   const [originId, setOriginId] = useState<string>(currentStage.originId);
@@ -348,6 +399,8 @@ export function NepalMapModal({
   const [routeError, setRouteError] = useState<string | null>(null);
   const [elevLoading, setElevLoading] = useState(false);
   const [computeToken, setComputeToken] = useState(0);
+  const [focusGpsToken, setFocusGpsToken] = useState(0);
+  const [resetViewToken, setResetViewToken] = useState(0);
   const [intelLoading, setIntelLoading] = useState(false);
   const [intelError, setIntelError] = useState<string | null>(null);
   const [intelByCity, setIntelByCity] = useState<Record<string, CityIntelResponse>>({});
@@ -533,9 +586,17 @@ export function NepalMapModal({
               <Compass className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm font-black tracking-[0.12em] text-[#f0f2f5] sm:text-base">
-                NEPAL RALLY ATLAS
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-black tracking-[0.12em] text-[#f0f2f5] sm:text-base">
+                  NEPAL RALLY ATLAS
+                </h2>
+                {apiKey && (
+                  <span className="inline-flex items-center gap-1 rounded-sm border border-[#3d634a] bg-[#16291d] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#86efac]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#4ade80]" />
+                    Google Maps Live
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-[#8f99a8]">
                 {NEPAL_CITIES.length} Cities · Live Weather &amp; Elevation ·{' '}
                 {weatherFetchedAt
@@ -675,11 +736,16 @@ export function NepalMapModal({
                   gestureHandling="greedy"
                   disableDefaultUI={false}
                   mapTypeControl={true}
-                  streetViewControl={false}
+                  streetViewControl={true}
                   fullscreenControl={false}
                   internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
                   style={{ width: '100%', height: '100%' }}
                 >
+                  <MapCameraControls
+                    playerGps={playerGps}
+                    focusToken={focusGpsToken}
+                    resetToken={resetViewToken}
+                  />
                   <RouteOverlay
                     origin={originCity}
                     destination={destCity}
@@ -689,6 +755,23 @@ export function NepalMapModal({
                       setRouteError(err);
                     }}
                   />
+                  {playerGps && (
+                    <AdvancedMarker
+                      position={{ lat: playerGps.lat, lng: playerGps.lng }}
+                      title={`Your live location (${playerGps.lat.toFixed(4)}°N, ${playerGps.lng.toFixed(4)}°E)`}
+                      zIndex={80}
+                    >
+                      <div className="flex items-center gap-1 rounded-full border-2 border-white bg-[#15803d] px-2 py-0.5 text-[10px] font-black text-white shadow-[0_0_16px_rgba(34,197,94,0.8)]">
+                        <span
+                          className="inline-block text-[9px] leading-none"
+                          style={{ transform: `rotate(${playerGps.headingDeg}deg)` }}
+                        >
+                          ▲
+                        </span>
+                        <span>{playerGps.onFoot ? 'YOU (FOOT)' : 'YOU'}</span>
+                      </div>
+                    </AdvancedMarker>
+                  )}
                   {NEPAL_CITIES.map((city) => {
                     const w = weatherMap[city.id];
                     const bStyle = getBiomeStyle(city.biome);
@@ -729,15 +812,37 @@ export function NepalMapModal({
                     );
                   })}
                 </GoogleMap>
+                {/* Live Camera Action Controls */}
+                <div className="pointer-events-auto absolute right-3 top-14 z-10 flex flex-col gap-1.5">
+                  {playerGps && (
+                    <button
+                      type="button"
+                      onClick={() => setFocusGpsToken((n) => n + 1)}
+                      className="flex items-center gap-1.5 rounded border border-[#4ade80]/70 bg-[#0d2417]/92 px-2.5 py-1.5 text-[10px] font-bold text-[#86efac] shadow-lg transition hover:bg-[#163824]"
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      My Live GPS
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setResetViewToken((n) => n + 1)}
+                    className="flex items-center gap-1.5 rounded border border-[#4a5464] bg-[#12161d]/92 px-2.5 py-1.5 text-[10px] font-bold text-[#d4d9e2] shadow-lg transition hover:border-[#d49428] hover:text-[#e8c67a]"
+                  >
+                    <Compass className="h-3.5 w-3.5" />
+                    Fit Nepal
+                  </button>
+                </div>
               </APIProvider>
             ) : (
-              <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[#b7c0ce]">
-                <MapPin className="mb-2 h-8 w-8 text-[#d49428]" />
-                <p className="text-sm font-bold">Google Maps Key Pending</p>
-                <p className="mt-1 max-w-sm text-xs text-[#7e8899]">
-                  All 24 Nepal cities and live weather telemetry are active in the directory.
-                </p>
-              </div>
+              <LiveSatelliteNepalMap
+                cities={NEPAL_CITIES}
+                origin={originCity}
+                destination={destCity}
+                selectedCityId={selectedCityId}
+                weatherMap={weatherMap}
+                onSelectCity={(id) => setSelectedCityId(id)}
+              />
             )}
 
             {/* Quick Curated Stage Strip */}

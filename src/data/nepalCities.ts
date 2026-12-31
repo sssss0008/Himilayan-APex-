@@ -105,7 +105,7 @@ export interface BikeUpgrades {
   nitro: number; // 0..3
 }
 
-export type VehicleClass = 'bike' | 'car' | 'suv' | 'truck' | 'bus' | 'plane';
+export type VehicleClass = 'bike' | 'car' | 'suv' | 'truck' | 'bus' | 'plane' | 'heli' | 'jet';
 
 export interface CoinMission {
   level: number;
@@ -127,7 +127,12 @@ export interface BikeSpec {
     | 'mustang-4x4-suv'
     | 'dakar-turbo-truck'
     | 'pokhara-coach-bus'
-    | 'yeti-twin-otter';
+    | 'sajha-ev-bus'
+    | 'yeti-twin-otter'
+    | 'phewa-seaplane'
+    | 'everest-rescue-heli'
+    | 'annapurna-mi17-heli'
+    | 'himalaya-viper-jet';
   name: string;
   badge: string;
   primaryColor: string;
@@ -149,7 +154,9 @@ export interface BikeSpec {
     | 'suv'
     | 'truck'
     | 'bus'
-    | 'plane';
+    | 'plane'
+    | 'heli'
+    | 'jet';
   vehicleClass?: VehicleClass;
 }
 
@@ -392,6 +399,76 @@ export const DEFAULT_LIVERIES: Record<string, BikeLivery> = {
     panniers: false,
     suspensionStiffness: 1.0,
     finalDrive: 1.08,
+  },
+  'everest-rescue-heli': {
+    primaryColor: '#c9261e',
+    accentColor: '#f3f5f8',
+    frameColor: '#1f2630',
+    rimColor: '#b9c2ce',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'smoke',
+    numberPlate: '9N-H1',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 1.0,
+    finalDrive: 1.0,
+  },
+  'annapurna-mi17-heli': {
+    primaryColor: '#3b4e38',
+    accentColor: '#d49e2a',
+    frameColor: '#1c211c',
+    rimColor: '#768273',
+    decalStyle: 'dakar',
+    finish: 'matte',
+    visorTint: 'gold',
+    numberPlate: 'NP-17',
+    exhaustStyle: 'dual',
+    panniers: true,
+    suspensionStiffness: 0.9,
+    finalDrive: 0.98,
+  },
+  'himalaya-viper-jet': {
+    primaryColor: '#4e5866',
+    accentColor: '#e6392e',
+    frameColor: '#181e28',
+    rimColor: '#b8c3d1',
+    decalStyle: 'chevron',
+    finish: 'matte',
+    visorTint: 'gold',
+    numberPlate: 'AF-01',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 1.2,
+    finalDrive: 1.15,
+  },
+  'sajha-ev-bus': {
+    primaryColor: '#1f7a4c',
+    accentColor: '#f5f7f8',
+    frameColor: '#1b2621',
+    rimColor: '#cbd5e1',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'glacier',
+    numberPlate: 'EV-01',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.9,
+    finalDrive: 1.0,
+  },
+  'phewa-seaplane': {
+    primaryColor: '#1b5e96',
+    accentColor: '#f0b43b',
+    frameColor: '#182430',
+    rimColor: '#d0d7e2',
+    decalStyle: 'dakar',
+    finish: 'gloss',
+    visorTint: 'glacier',
+    numberPlate: '9N-HY',
+    exhaustStyle: 'dual',
+    panniers: false,
+    suspensionStiffness: 0.95,
+    finalDrive: 1.06,
   },
 };
 
@@ -1132,6 +1209,76 @@ export const BIKE_FLEET: BikeSpec[] = [
     acceleration: 1.28,
     handling: 1.12,
     nitroCapacity: 160,
+    style: 'plane',
+    vehicleClass: 'plane',
+  },
+  {
+    id: 'everest-rescue-heli',
+    name: 'Rescue H125',
+    badge: 'ALPINE HELI',
+    primaryColor: '#c9261e',
+    accentColor: '#f3f5f8',
+    frameColor: '#1f2630',
+    topSpeedKmh: 288,
+    acceleration: 1.32,
+    handling: 1.36,
+    nitroCapacity: 155,
+    style: 'heli',
+    vehicleClass: 'heli',
+  },
+  {
+    id: 'annapurna-mi17-heli',
+    name: 'Mi-17 Heavy',
+    badge: 'ARMY CHOPPER',
+    primaryColor: '#3b4e38',
+    accentColor: '#d49e2a',
+    frameColor: '#1c211c',
+    topSpeedKmh: 256,
+    acceleration: 1.14,
+    handling: 1.18,
+    nitroCapacity: 175,
+    style: 'heli',
+    vehicleClass: 'heli',
+  },
+  {
+    id: 'himalaya-viper-jet',
+    name: 'Viper F-16',
+    badge: 'FIGHTER JET',
+    primaryColor: '#4e5866',
+    accentColor: '#e6392e',
+    frameColor: '#181e28',
+    topSpeedKmh: 460,
+    acceleration: 1.65,
+    handling: 1.4,
+    nitroCapacity: 200,
+    style: 'jet',
+    vehicleClass: 'jet',
+  },
+  {
+    id: 'sajha-ev-bus',
+    name: 'Sajha EV',
+    badge: 'ELECTRIC BUS',
+    primaryColor: '#1f7a4c',
+    accentColor: '#f5f7f8',
+    frameColor: '#1b2621',
+    topSpeedKmh: 188,
+    acceleration: 1.16,
+    handling: 0.94,
+    nitroCapacity: 165,
+    style: 'bus',
+    vehicleClass: 'bus',
+  },
+  {
+    id: 'phewa-seaplane',
+    name: 'Phewa Hydro',
+    badge: 'SEAPLANE',
+    primaryColor: '#1b5e96',
+    accentColor: '#f0b43b',
+    frameColor: '#182430',
+    topSpeedKmh: 312,
+    acceleration: 1.24,
+    handling: 1.18,
+    nitroCapacity: 165,
     style: 'plane',
     vehicleClass: 'plane',
   },
