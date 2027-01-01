@@ -132,7 +132,10 @@ export interface BikeSpec {
     | 'phewa-seaplane'
     | 'everest-rescue-heli'
     | 'annapurna-mi17-heli'
-    | 'himalaya-viper-jet';
+    | 'himalaya-viper-jet'
+    | 'kathmandu-safa-tempo'
+    | 'pokhara-auto-rickshaw'
+    | 'himalaya-mtb-cycle';
   name: string;
   badge: string;
   primaryColor: string;
@@ -156,7 +159,10 @@ export interface BikeSpec {
     | 'bus'
     | 'plane'
     | 'heli'
-    | 'jet';
+    | 'jet'
+    | 'tempo'
+    | 'rickshaw'
+    | 'cycle';
   vehicleClass?: VehicleClass;
 }
 
@@ -469,6 +475,48 @@ export const DEFAULT_LIVERIES: Record<string, BikeLivery> = {
     panniers: false,
     suspensionStiffness: 0.95,
     finalDrive: 1.06,
+  },
+  'kathmandu-safa-tempo': {
+    primaryColor: '#1d6fa5',
+    accentColor: '#f3f5f8',
+    frameColor: '#1e2730',
+    rimColor: '#c4cbd4',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'clear',
+    numberPlate: 'BA 1 HA',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.85,
+    finalDrive: 0.92,
+  },
+  'pokhara-auto-rickshaw': {
+    primaryColor: '#196f3d',
+    accentColor: '#f1c40f',
+    frameColor: '#1b221e',
+    rimColor: '#cfd6de',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'clear',
+    numberPlate: 'GA 1 HA',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.84,
+    finalDrive: 0.94,
+  },
+  'himalaya-mtb-cycle': {
+    primaryColor: '#d93829',
+    accentColor: '#f0b43b',
+    frameColor: '#22262e',
+    rimColor: '#b9c0ca',
+    decalStyle: 'minimal',
+    finish: 'matte',
+    visorTint: 'clear',
+    numberPlate: 'MTB',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.78,
+    finalDrive: 0.85,
   },
 };
 
@@ -1281,6 +1329,48 @@ export const BIKE_FLEET: BikeSpec[] = [
     nitroCapacity: 165,
     style: 'plane',
     vehicleClass: 'plane',
+  },
+  {
+    id: 'kathmandu-safa-tempo',
+    name: 'Safa Tempo',
+    badge: 'EV TEMPO',
+    primaryColor: '#1d6fa5',
+    accentColor: '#f3f5f8',
+    frameColor: '#1e2730',
+    topSpeedKmh: 96,
+    acceleration: 0.95,
+    handling: 1.22,
+    nitroCapacity: 110,
+    style: 'tempo',
+    vehicleClass: 'car',
+  },
+  {
+    id: 'pokhara-auto-rickshaw',
+    name: 'Nepal Auto',
+    badge: 'RICKSHAW',
+    primaryColor: '#196f3d',
+    accentColor: '#f1c40f',
+    frameColor: '#1b221e',
+    topSpeedKmh: 108,
+    acceleration: 1.02,
+    handling: 1.26,
+    nitroCapacity: 105,
+    style: 'rickshaw',
+    vehicleClass: 'car',
+  },
+  {
+    id: 'himalaya-mtb-cycle',
+    name: 'Himalaya MTB',
+    badge: 'CYCLE',
+    primaryColor: '#d93829',
+    accentColor: '#f0b43b',
+    frameColor: '#22262e',
+    topSpeedKmh: 72,
+    acceleration: 0.88,
+    handling: 1.38,
+    nitroCapacity: 95,
+    style: 'cycle',
+    vehicleClass: 'bike',
   },
 ];
 

@@ -35,6 +35,46 @@ export function VehiclePreviewArt({ spec, livery, className = 'h-12 w-full' }: V
 
   const renderShape = () => {
     switch (spec.style) {
+      case 'tempo':
+      case 'rickshaw':
+        return (
+          <g>
+            {/* Roof canopy */}
+            <path d="M28,12 L102,12 Q108,12 110,20 L28,20 Z" fill={a} stroke={f} strokeWidth="0.9" />
+            {/* Pillars */}
+            <line x1="34" y1="20" x2="34" y2="33" stroke={f} strokeWidth="2" />
+            <line x1="68" y1="20" x2="68" y2="33" stroke={f} strokeWidth="1.6" />
+            <line x1="100" y1="20" x2="104" y2="32" stroke={f} strokeWidth="2" />
+            {/* Windshield */}
+            <polygon points="94,16 106,16 112,26 98,26" fill={g} opacity="0.85" />
+            {/* Body tub + curved 3-wheeler snout */}
+            <path d="M26,26 L114,26 Q120,28 120,36 L26,36 Z" fill={p} />
+            <rect x="26" y="28" width="90" height="3.2" fill={a} opacity="0.92" />
+            {/* Headlight */}
+            <circle cx="119" cy="30" r="2.2" fill="#fff3c4" />
+            {wheel(44, 37, 6.2)}
+            {wheel(106, 37, 5.8)}
+          </g>
+        );
+      case 'cycle':
+        return (
+          <g>
+            {/* MTB Diamond tubular frame */}
+            <line x1="38" y1="34" x2="64" y2="34" stroke={f} strokeWidth="2" />
+            <line x1="64" y1="34" x2="54" y2="17" stroke={p} strokeWidth="2.4" />
+            <line x1="38" y1="34" x2="54" y2="17" stroke={p} strokeWidth="1.8" />
+            <line x1="54" y1="17" x2="88" y2="15" stroke={p} strokeWidth="2.4" />
+            <line x1="64" y1="34" x2="88" y2="17" stroke={p} strokeWidth="2.6" />
+            {/* Front fork & handlebar */}
+            <line x1="87" y1="12" x2="102" y2="34" stroke={f} strokeWidth="2.2" />
+            <line x1="84" y1="12" x2="94" y2="11" stroke={a} strokeWidth="2.4" strokeLinecap="round" />
+            {/* Saddle */}
+            <line x1="48" y1="15" x2="59" y2="15" stroke={f} strokeWidth="2.6" strokeLinecap="round" />
+            {/* Spoked MTB wheels */}
+            {wheel(38, 34, 9.5)}
+            {wheel(102, 34, 9.5)}
+          </g>
+        );
       case 'jet':
         return (
           <g>

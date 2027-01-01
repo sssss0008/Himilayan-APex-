@@ -31,6 +31,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShoppingBag,
+  SlidersHorizontal,
   Smartphone,
   Star,
   Sun,
@@ -43,6 +44,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BIKE_FLEET,
@@ -50,6 +52,7 @@ import {
   COIN_MISSIONS,
   CURATED_STAGES,
   DEFAULT_LIVERIES,
+  NEPAL_CITIES,
   TOUR_CHAMPIONSHIP,
   getDailyChallenge,
   type BikeLivery,
@@ -98,6 +101,8 @@ import type { MusicTrack } from './game/audio';
 const RECORDS_STORAGE_KEY = 'himalaya-apex-records-v1';
 const GARAGE_STORAGE_KEY = 'himalaya-apex-garage-v1';
 const COINS_STORAGE_KEY = 'himalaya_apex_coins_v1';
+const GOOGLE_MAPS_KEY =
+  (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
 
 interface CoinProgressState {
   totalCoins: number;
@@ -225,7 +230,7 @@ const PHOTO_FILTERS: Array<{ id: PhotoFilter; label: string; css: string }> = [
   { id: 'mono', label: 'Monochrome', css: 'grayscale(1) contrast(1.22)' },
 ];
 
-type FleetFilter = 'all' | 'bike' | 'car' | 'heavy' | 'heli' | 'plane';
+type FleetFilter = 'all' | 'local' | 'bike' | 'car' | 'heavy' | 'heli' | 'plane';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -242,6 +247,7 @@ export default function App() {
   const [musicTrack, setMusicTrack] = useState<MusicTrack>('off');
   const [hangarOpen, setHangarOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [travelOpen, setTravelOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [wheelOpen, setWheelOpen] = useState(false);
   const [openWorldSave, setOpenWorldSave] = useState<OpenWorldSaveState>(loadOpenWorldSave);
@@ -273,6 +279,9 @@ export default function App() {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<string>('');
   const [hudHidden, setHudHidden] = useState<boolean>(false);
+  const [customLocationName, setCustomLocationName] = useState<string | null>(null);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(false);
+  const [titleAudioOpen, setTitleAudioOpen] = useState<boolean>(false);
   const [muted, setMuted] = useState<boolean>(false);
   const [voiceLang, setVoiceLang] = useState<'en' | 'ne' | 'both' | 'off'>('both');
   const [quotaExceeded, setQuotaExceeded] = useState<boolean>(false);
@@ -592,6 +601,15 @@ export default function App() {
     engineRef.current?.setShowroomMode(garageOpen && hud.phase === 'title');
   }, [garageOpen, hud.phase]);
 
+  // Close floating HUD drawers when returning to title screen
+  useEffect(() => {
+    if (hud.phase === 'title') {
+      setToolsOpen(false);
+      setTravelOpen(false);
+      setShopOpen(false);
+    }
+  }, [hud.phase]);
+
   // Push live weather updates into the 3D engine without rebuilding track geometry
   useEffect(() => {
     const activeWeather = weatherMap[currentStage.originId] ?? null;
@@ -796,6 +814,7 @@ export default function App() {
     routeMetrics?: RouteMetrics | null,
     override?: WeatherOverride
   ) => {
+    setCustomLocationName(null);
     setCurrentStage(stage);
     setActiveRouteMetrics(routeMetrics ?? null);
     if (override) {
@@ -806,6 +825,19 @@ export default function App() {
     const savedGhost = records[stage.id]?.ghost;
     engineRef.current?.setStageAndWeather(stage, w, startNow, routeMetrics, savedGhost);
   };
+
+  const handleTeleportToGps = useCallback((lat: number, lng: number, label?: string) => {
+    setGarageOpen(false);
+    setTourOpen(false);
+    setCloudOpen(false);
+    setMapOpen(false);
+    setTravelOpen(false);
+    const placeName = label || `${lat.toFixed(4)}°N, ${lng.toFixed(4)}°E`;
+    setCustomLocationName(placeName);
+    engineRef.current?.teleportToGps(lat, lng);
+    setSnapToast(`Arrived in ${placeName} — Live 3D streets & shops loaded`);
+    window.setTimeout(() => setSnapToast(null), 3200);
+  }, []);
 
   const handleStartDaily = (challenge: DailyChallenge) => {
     const locked = BIKE_FLEET.find((b) => b.id === challenge.lockedBikeId) ?? BIKE_FLEET[0];
@@ -1130,11 +1162,20 @@ export default function App() {
 
   const filteredFleet = useMemo(() => {
     if (fleetFilter === 'all') return BIKE_FLEET;
+    if (fleetFilter === 'local') {
+      return BIKE_FLEET.filter(
+        (v) => v.style === 'tempo' || v.style === 'rickshaw' || v.style === 'cycle'
+      );
+    }
     if (fleetFilter === 'bike') {
-      return BIKE_FLEET.filter((v) => (v.vehicleClass ?? 'bike') === 'bike');
+      return BIKE_FLEET.filter(
+        (v) => (v.vehicleClass ?? 'bike') === 'bike' && v.style !== 'cycle'
+      );
     }
     if (fleetFilter === 'car') {
-      return BIKE_FLEET.filter((v) => v.vehicleClass === 'car');
+      return BIKE_FLEET.filter(
+        (v) => v.vehicleClass === 'car' && v.style !== 'tempo' && v.style !== 'rickshaw'
+      );
     }
     if (fleetFilter === 'heli') {
       return BIKE_FLEET.filter((v) => v.vehicleClass === 'heli');
@@ -1147,7 +1188,7 @@ export default function App() {
     );
   }, [fleetFilter]);
 
-  return (
+  const appShell = (
     <div className="relative h-screen w-screen overflow-hidden bg-[#101318]">
       {/* Non-blocking Mission Level-Up Reward Toast */}
       {missionToast && (
@@ -1179,7 +1220,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Isolated 3D WebGL Canvas Mount (CSS filter preview only while paused in Photo Mode) */}
+      {/* Full-Screen 3D Nepal WebGL Canvas Mount */}
       <div
         ref={mountRef}
         className="absolute inset-0 h-full w-full"
@@ -1289,131 +1330,120 @@ export default function App() {
           <div className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-44 bg-gradient-to-b from-[#070a10]/80 via-[#070a10]/30 to-transparent" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-60 bg-gradient-to-t from-[#070a10]/90 via-[#070a10]/45 to-transparent" />
 
-          {/* Top Row: Sleek Broadcast Title & Unboxed Stage Readout */}
+          {/* Top Row: Clean Broadcast Wordmark & Uncluttered Route/Audio Strip */}
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="max-w-lg">
-              <div className="text-[11px] font-semibold tracking-[0.2em] text-[#f0b43b] drop-shadow">
-                Nepal Highway Rally · 24 Cities · {BIKE_FLEET.length} Vehicles
+            <div className="max-w-md">
+              <div className="text-[11px] font-semibold tracking-[0.18em] text-[#f0b43b] drop-shadow">
+                Nepal Open World · 24 Cities · {BIKE_FLEET.length} Vehicles
               </div>
-              <h1 className="font-display mt-0.5 text-5xl font-black italic leading-[0.9] tracking-[0.02em] text-white drop-shadow-[0_6px_22px_rgba(0,0,0,0.8)] sm:text-7xl">
+              <h1 className="font-display mt-0.5 text-5xl font-black italic leading-[0.9] tracking-[0.02em] text-white drop-shadow-[0_6px_22px_rgba(0,0,0,0.8)] sm:text-6xl">
                 HIMALAYA <span className="text-[#e6392e]">APEX</span>
               </h1>
-              <div className="mt-2 h-[3px] w-28 -skew-x-12 bg-gradient-to-r from-[#e6392e] via-[#f0b43b] to-transparent" />
-              <div className="mt-2 flex items-center gap-2 text-xs font-medium text-[#d8e0eb]/90">
-                <span>Bikes, Cars &amp; Trucks</span>
-                <span className="text-white/35">·</span>
-                <span>Coin Missions</span>
-                <span className="text-white/35">·</span>
-                <span>Live Weather</span>
-              </div>
+              <div className="mt-2 h-[3px] w-24 -skew-x-12 bg-gradient-to-r from-[#e6392e] via-[#f0b43b] to-transparent" />
             </div>
 
             {!garageOpen && (
-              <div className="pointer-events-auto flex items-start gap-3">
+              <div className="pointer-events-auto relative flex items-start gap-2.5">
                 <div className="text-right">
-                  <div className="flex items-center justify-end gap-2.5 font-mono-num text-xs font-bold">
-                    <span className="flex items-center gap-1 text-[#ffd466]">
-                      <Coins className="h-3.5 w-3.5" />
-                      {coinProgress.totalCoins.toLocaleString()}
-                      <span className="text-[10px] font-semibold text-white/60">
-                        /{activeMission.targetCoins}
-                      </span>
-                    </span>
-                    <span className="text-white/25">|</span>
-                    <span className="text-[#f0b43b]">{garage.credits.toLocaleString()} CR</span>
-                  </div>
-                  <div className="mt-1 ml-auto flex w-44 flex-col items-end">
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/15">
-                      <div
-                        className="h-full bg-gradient-to-r from-[#f0b43b] to-[#ffe17d] transition-all duration-300"
-                        style={{ width: `${missionProgressPct}%` }}
-                      />
-                    </div>
-                    <div className="mt-0.5 text-[9px] font-bold tracking-[0.12em] text-[#f4c661]/90 uppercase">
-                      {activeMission.completedAll
-                        ? 'All Coin Missions Done'
-                        : `Lv.${activeMission.level} ${activeMission.title} · +${activeMission.rewardCr} CR`}
-                    </div>
-                  </div>
-                  <div className="font-display mt-0.5 text-2xl font-extrabold italic leading-tight tracking-wide text-white drop-shadow">
+                  <div className="font-display text-xl font-extrabold italic leading-tight tracking-wide text-white drop-shadow">
                     {originCity?.name} → {destCity?.name}
                   </div>
-                  <div className="mt-0.5 flex items-center justify-end gap-2 text-[11px] tabular-nums text-[#cfd8e6]">
+                  <div className="mt-0.5 flex items-center justify-end gap-2 font-mono-num text-[11px] text-[#d4dde9]">
+                    <span className="text-[#ffd466]">{garage.credits.toLocaleString()} CR</span>
+                    <span className="text-white/30">·</span>
                     <span>{currentStage.approxDistanceKm} km</span>
-                    <span className="text-white/35">·</span>
-                    <span className="capitalize text-[#9fd0f5]">{weatherOverride}</span>
                     {activeWeather && (
                       <>
-                        <span className="text-white/35">·</span>
-                        <span className="font-semibold text-white">
-                          {Math.round(activeWeather.temperatureC)}°C
-                        </span>
+                        <span className="text-white/30">·</span>
+                        <span>{Math.round(activeWeather.temperatureC)}°C</span>
                       </>
                     )}
                   </div>
-                  {hud.heritageLabel && (
-                    <div className="mt-1 text-[10px] font-bold tracking-[0.06em] text-[#f0c975]/95">
-                      {hud.heritageLabel}
-                    </div>
-                  )}
-                  {(hud.floraLabel || hud.faunaLabel) && (
-                    <div className="mt-0.5 text-[10px] text-[#aebbd0]">
-                      {[hud.floraLabel, hud.faunaLabel].filter(Boolean).join(' · ')}
-                    </div>
-                  )}
+                  <div className="mt-1 flex items-center justify-end gap-2 text-[10px] text-[#b4c2d4]">
+                    <span>
+                      Lv.{activeMission.level} Coins: {coinProgress.totalCoins}/{activeMission.targetCoins}
+                    </span>
+                    <span className="h-1 w-14 overflow-hidden rounded-full bg-white/15">
+                      <span
+                        className="block h-full bg-[#f0b43b]"
+                        style={{ width: `${missionProgressPct}%` }}
+                      />
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-0.5 rounded-sm border border-white/18 bg-[#0a0e15]/84 p-0.5">
-                  {([
-                    { id: 'en', label: 'EN' },
-                    { id: 'ne', label: 'ने' },
-                    { id: 'both', label: 'EN+ने' },
-                    { id: 'off', label: 'Mute' },
-                  ] as const).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => handleSetVoiceLang(opt.id)}
-                      title={`Voice language: ${opt.label}`}
-                      className={`rounded-[2px] px-2 py-1 text-[10px] font-bold transition whitespace-nowrap ${
-                        voiceLang === opt.id
-                          ? 'bg-[#f0b43b] text-[#11151c]'
-                          : 'text-[#aebbd0] hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1 rounded-sm border border-white/18 bg-[#0a0e15]/84 px-2 py-1" title="Nepali Cultural & Regional Folk Music Radio (Original copyright-safe melodies)">
-                  <Music className="h-3.5 w-3.5 text-[#4ade80] shrink-0" />
-                  <select
-                    aria-label="Nepali Folk Music Station"
-                    value={musicTrack}
-                    onChange={(e) => {
-                      const tr = e.target.value as MusicTrack;
-                      setMusicTrack(tr);
-                      engineRef.current?.setMusicTrack(tr);
-                    }}
-                    className="bg-transparent text-[11px] font-bold text-[#dce3ee] outline-none cursor-pointer pr-1"
-                  >
-                    <option value="off" className="bg-[#0e141f] text-white">Radio: Off</option>
-                    <option value="bansuri" className="bg-[#0e141f] text-white">Bansuri Flute</option>
-                    <option value="selo" className="bg-[#0e141f] text-white">Tamang Selo</option>
-                    <option value="dhime" className="bg-[#0e141f] text-white">Newari Dhime</option>
-                    <option value="tharu" className="bg-[#0e141f] text-white">Tharu Dhol</option>
-                    <option value="sherpa" className="bg-[#0e141f] text-white">Sherpa Chime</option>
-                    <option value="dohori" className="bg-[#0e141f] text-white">Lok Dohori</option>
-                    <option value="thamel" className="bg-[#0e141f] text-white">Thamel Folk</option>
-                  </select>
-                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setTitleAudioOpen((v) => !v)}
+                  title="Audio, Folk Radio & Voice Settings"
+                  className={`flex h-9 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
+                    titleAudioOpen
+                      ? 'border-[#f0b43b] bg-[#241c0d] text-[#ffd466]'
+                      : 'border-white/18 bg-[#0a0e15]/82 text-[#dce3ee] hover:border-[#f0b43b]'
+                  }`}
+                >
+                  <Music className="h-3.5 w-3.5" />
+                  Audio
+                </button>
                 <button
                   type="button"
                   onClick={handleToggleMute}
                   aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                  className="flex h-10 w-10 items-center justify-center rounded-sm border border-white/20 bg-[#0a0e15]/80 text-[#dce3ee] transition hover:border-[#f0b43b] hover:text-[#f0b43b]"
+                  className="flex h-9 w-9 items-center justify-center rounded-sm border border-white/18 bg-[#0a0e15]/82 text-[#dce3ee] transition hover:border-[#f0b43b] hover:text-[#f0b43b]"
                 >
                   {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                 </button>
+
+                {titleAudioOpen && (
+                  <div className="absolute right-0 top-11 z-40 w-60 rounded-sm border border-white/18 bg-[#0b1019]/96 p-3 shadow-2xl">
+                    <div className="text-[10px] font-bold tracking-wider text-white/55">
+                      Voice Commentary
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-4 gap-1">
+                      {([
+                        { id: 'en', label: 'EN' },
+                        { id: 'ne', label: 'ने' },
+                        { id: 'both', label: 'Both' },
+                        { id: 'off', label: 'Off' },
+                      ] as const).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSetVoiceLang(opt.id)}
+                          className={`rounded-[2px] py-1 text-[10px] font-bold transition ${
+                            voiceLang === opt.id
+                              ? 'bg-[#f0b43b] text-[#11151c]'
+                              : 'bg-white/6 text-[#aebbd0] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="mt-3 text-[10px] font-bold tracking-wider text-white/55">
+                      Nepali Folk Radio
+                    </div>
+                    <select
+                      aria-label="Nepali Folk Music Station"
+                      value={musicTrack}
+                      onChange={(e) => {
+                        const tr = e.target.value as MusicTrack;
+                        setMusicTrack(tr);
+                        engineRef.current?.setMusicTrack(tr);
+                      }}
+                      className="mt-1.5 w-full rounded-sm border border-white/15 bg-[#121926] px-2 py-1.5 text-xs font-semibold text-white outline-none"
+                    >
+                      <option value="off">Radio Off</option>
+                      <option value="bansuri">Bansuri Flute</option>
+                      <option value="selo">Tamang Selo</option>
+                      <option value="dhime">Newari Dhime</option>
+                      <option value="tharu">Tharu Dhol</option>
+                      <option value="sherpa">Sherpa Chime</option>
+                      <option value="dohori">Lok Dohori</option>
+                      <option value="thamel">Thamel Folk</option>
+                    </select>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1451,6 +1481,7 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-center gap-1 rounded-sm border border-white/12 bg-[#090d14]/82 p-1">
                   {([
                     { id: 'all', label: `All (${BIKE_FLEET.length})`, Icon: Trophy },
+                    { id: 'local', label: 'Tempo & Cycle (3)', Icon: Bike },
                     { id: 'bike', label: 'Bikes (6)', Icon: Bike },
                     { id: 'car', label: 'Cars (2)', Icon: Car },
                     { id: 'heavy', label: 'Heavy (4)', Icon: Truck },
@@ -1690,54 +1721,28 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Live G-Force, Elevation Climb, Coin Mission & Ghost Delta Strip */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div className="flex items-center gap-1.5 rounded-sm border border-[#d49428]/70 bg-[#1e160a]/92 px-2 py-0.5 font-mono-num text-[11px] font-bold text-[#ffd466]">
+                {/* Clean Unboxed Telemetry Line (Zero Pill Clutter) */}
+                <div className="flex flex-wrap items-center gap-2 rounded-sm bg-[#090d14]/74 px-3 py-1 font-mono-num text-[11px] font-semibold text-[#d6dfec]">
+                  <span className="flex items-center gap-1 text-[#ffd466]">
                     <Coins className="h-3 w-3 text-[#ffbe2e]" />
-                    <span>+{hud.raceCoins}</span>
-                    {hud.coinCombo >= 2 && (
-                      <span className="text-[10px] text-[#fff0a6]">×{hud.coinCombo}</span>
-                    )}
-                    <span className="text-white/30">|</span>
-                    <span className="text-[10px] text-[#e8c678]">
-                      Lv.{activeMission.level} {coinProgress.totalCoins}/{activeMission.targetCoins}
-                    </span>
-                    <span className="hidden h-1 w-10 overflow-hidden rounded-full bg-white/15 sm:inline-block">
-                      <span
-                        className="block h-full bg-[#ffd466] transition-all duration-150"
-                        style={{ width: `${missionProgressPct}%` }}
-                      />
-                    </span>
-                  </div>
-
-                  <div
-                    className={`hud-metric-transition flex items-center gap-1.5 rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${elevCardStyle}`}
-                  >
-                    <Mountain className="h-3 w-3" />
-                    <span>{hud.currentElevationM.toLocaleString()}m</span>
-                    <span className="opacity-85">
-                      {hud.gradePct >= 0 ? `+${hud.gradePct.toFixed(1)}%` : `${hud.gradePct.toFixed(1)}%`}
-                    </span>
-                  </div>
-
-                  <div
-                    className={`hud-metric-transition flex items-center gap-1 rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${gCardStyle}`}
-                  >
-                    <span>{gMag.toFixed(2)}G</span>
-                  </div>
-
+                    +{hud.raceCoins}
+                    {hud.coinCombo >= 2 && <span className="text-[10px]">×{hud.coinCombo}</span>}
+                  </span>
+                  <span className="text-white/25">·</span>
+                  <span className={steepClimb ? 'text-[#ff9b95]' : moderateClimb ? 'text-[#f0ce84]' : ''}>
+                    {hud.currentElevationM.toLocaleString()}m ({hud.gradePct >= 0 ? `+${hud.gradePct.toFixed(1)}%` : `${hud.gradePct.toFixed(1)}%`})
+                  </span>
+                  <span className="text-white/25">·</span>
+                  <span className={highG ? 'text-[#ff9b95]' : ''}>{gMag.toFixed(2)}G</span>
                   {hud.splitDeltaSec !== null && (
-                    <div
-                      className={`rounded-sm border px-2 py-0.5 font-mono-num text-[11px] font-bold ${
-                        hud.splitDeltaSec <= 0
-                          ? 'border-[#3d7a52] bg-[#0f2416]/90 text-[#89e2a6]'
-                          : 'border-[#96362e] bg-[#2a1210]/90 text-[#ff9f96]'
-                      }`}
-                    >
-                      {hud.challengeName ? `VS ${hud.challengeName}` : 'Ghost'}{' '}
-                      {hud.splitDeltaSec <= 0 ? '' : '+'}
-                      {hud.splitDeltaSec.toFixed(2)}s
-                    </div>
+                    <>
+                      <span className="text-white/25">·</span>
+                      <span className={hud.splitDeltaSec <= 0 ? 'text-[#89e2a6]' : 'text-[#ff9f96]'}>
+                        {hud.challengeName ? `VS ${hud.challengeName}` : 'Ghost'}{' '}
+                        {hud.splitDeltaSec <= 0 ? '' : '+'}
+                        {hud.splitDeltaSec.toFixed(2)}s
+                      </span>
+                    </>
                   )}
                 </div>
 
@@ -1886,96 +1891,49 @@ export default function App() {
                   </svg>
                 </div>
 
-                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
-                  <div className="flex h-8 items-center gap-0.5 rounded-sm border border-white/14 bg-[#090d14]/86 p-0.5">
-                    {([
-                      { id: 'en', label: 'EN' },
-                      { id: 'ne', label: 'ने' },
-                      { id: 'both', label: 'Both' },
-                      { id: 'off', label: 'Off' },
-                    ] as const).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => handleSetVoiceLang(opt.id)}
-                        title={`Voice: ${opt.label}`}
-                        className={`rounded-[2px] px-1.5 py-1 text-[10px] font-bold transition ${
-                          voiceLang === opt.id
-                            ? 'bg-[#f0b43b] text-[#11151c]'
-                            : 'text-[#aebbd0] hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex h-8 items-center gap-0.5 rounded-sm border border-white/14 bg-[#090d14]/86 p-0.5">
-                    {([
-                      { id: 'chase', label: 'Chase' },
-                      { id: 'close', label: 'Close' },
-                      { id: 'hood', label: 'Hood' },
-                      { id: 'cockpit', label: 'In' },
-                      { id: 'front', label: 'Front' },
-                      { id: 'lookback', label: 'Rear' },
-                    ] as Array<{ id: CameraMode; label: string }>).map((cam) => (
-                      <button
-                        key={cam.id}
-                        type="button"
-                        onClick={() => engineRef.current?.setCameraMode(cam.id)}
-                        title={`Camera: ${cam.label} (C cycles · V rear)`}
-                        className={`rounded-[2px] px-1.5 py-1 text-[10px] font-bold transition whitespace-nowrap ${
-                          hud.cameraMode === cam.id
-                            ? 'bg-[#f0b43b] text-[#11151c]'
-                            : 'text-[#b5c0d0] hover:text-white'
-                        }`}
-                      >
-                        {cam.label}
-                      </button>
-                    ))}
-                  </div>
+                {/* Clean Action Bar: Quick Travel Places + Bazaar Shop + Phone + Cam + Tools */}
+                <div className="pointer-events-auto relative flex flex-wrap items-center justify-end gap-1.5">
                   <button
                     type="button"
-                    onClick={() => engineRef.current?.toggleSlowMo()}
-                    title="Toggle Slow-Motion (T)"
-                    className={`flex h-8 items-center gap-1 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
-                      hud.slowMo
-                        ? 'border-[#66b3ff] bg-[#142c44] text-[#c2e4ff]'
-                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#66b3ff]'
+                    onClick={() => {
+                      setTravelOpen((o) => !o);
+                      setToolsOpen(false);
+                    }}
+                    title="Visit Any Nepal City or Landmark Instantly"
+                    className={`flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
+                      travelOpen
+                        ? 'border-[#4ec898] bg-[#0e2a1f]/95 text-[#86efac]'
+                        : 'border-[#4ec898]/45 bg-[#090d14]/86 text-[#a7f3d0] hover:border-[#4ec898]'
                     }`}
                   >
-                    <Timer className="h-3.5 w-3.5" />
-                    Slo-Mo
+                    <Navigation className="h-3.5 w-3.5" />
+                    Places
                   </button>
                   <button
                     type="button"
-                    onClick={() => engineRef.current?.spawnAtAirport()}
-                    title="Jump to Airport & Helipads (G)"
-                    className="flex h-8 items-center gap-1 rounded-sm border border-[#63b6ff]/55 bg-[#0d1c2e]/88 px-2 text-[10px] font-bold text-[#9cd4ff] hover:border-[#9cd4ff] whitespace-nowrap"
-                  >
-                    <Plane className="h-3.5 w-3.5" />
-                    Airport
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.toggleOnFoot()}
-                    title="Step Out & Walk Anywhere / Parachute Eject (U)"
-                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
-                      hud.onFoot
-                        ? 'border-[#4ade80] bg-[#10301c]/92 text-[#86efac]'
-                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#4ade80]'
+                    onClick={() => {
+                      setShopOpen((o) => !o);
+                      setTravelOpen(false);
+                      setToolsOpen(false);
+                    }}
+                    title="Open Local Nepali Bazaar & Shop (Buy Tea, Momo, Fuel, Gear & Local Rides)"
+                    className={`flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
+                      shopOpen
+                        ? 'border-[#f0b43b] bg-[#2a200d]/95 text-[#fde68a]'
+                        : 'border-[#f0b43b]/45 bg-[#090d14]/86 text-[#ffe08a] hover:border-[#f0b43b]'
                     }`}
                   >
-                    <Footprints className="h-3.5 w-3.5" />
-                    {hud.onFoot ? 'Drive (U)' : 'Walk (U)'}
+                    <ShoppingBag className="h-3.5 w-3.5" />
+                    Bazaar
                   </button>
                   <button
                     type="button"
                     onClick={() => setPhoneOpen((o) => !o)}
                     title="Open NepalPhone Open-World Jobs, Services & Cheats (Tab)"
-                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
+                    className={`flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
                       phoneOpen
                         ? 'border-[#f0b43b] bg-[#2a200d]/95 text-[#fde68a]'
-                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]'
+                        : 'border-white/15 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]'
                     }`}
                   >
                     <Smartphone className="h-3.5 w-3.5" />
@@ -1983,82 +1941,246 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWheelOpen((o) => !o)}
-                    title="Open Action Wheel & Gadgets (Y)"
-                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
-                      wheelOpen
-                        ? 'border-[#38bdf8] bg-[#10263a]/95 text-[#7dd3fc]'
-                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#38bdf8]'
+                    onClick={() => {
+                      const order: CameraMode[] = ['chase', 'close', 'hood', 'cockpit', 'front', 'lookback'];
+                      const next = order[(order.indexOf(hud.cameraMode) + 1) % order.length];
+                      engineRef.current?.setCameraMode(next);
+                    }}
+                    title="Cycle Camera View (C)"
+                    className="flex h-8 items-center gap-1.5 rounded-sm border border-white/15 bg-[#090d14]/86 px-2.5 text-[11px] font-bold capitalize text-[#dce3ee] transition hover:border-[#f0b43b] whitespace-nowrap"
+                  >
+                    <Camera className="h-3.5 w-3.5 text-[#f0b43b]" />
+                    {hud.cameraMode}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen((o) => !o);
+                      setTravelOpen(false);
+                    }}
+                    title="More Controls & Settings"
+                    className={`flex h-8 items-center gap-1.5 rounded-sm border px-2.5 text-[11px] font-bold transition whitespace-nowrap ${
+                      toolsOpen
+                        ? 'border-[#f0b43b] bg-[#241c0d]/95 text-[#ffd466]'
+                        : 'border-white/15 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]'
                     }`}
                   >
-                    Gadgets
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    Tools
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.cycleGroundMapMode()}
-                    title="Switch Live 3D Ground Map (Hybrid Satellite / Real Satellite / OpenStreetMap) [L]"
-                    className="flex h-8 items-center gap-1 rounded-sm border border-[#4ade80]/45 bg-[#0e2618]/90 px-2 text-[10px] font-bold text-[#86efac] whitespace-nowrap transition hover:border-[#4ade80]"
-                  >
-                    {hud.groundMapMode === 'hybrid'
-                      ? '3D Hybrid'
-                      : hud.groundMapMode === 'sat'
-                      ? '3D Sat'
-                      : '3D OSM'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenPhotoMode}
-                    title="Photo Mode"
-                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b] hover:text-[#f0b43b]"
-                  >
-                    <Aperture className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenMap}
-                    title="Open Nepal Live Map (M)"
-                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#f0b43b] hover:border-[#f0b43b]"
-                  >
-                    <Compass className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleMute}
-                    title="Toggle Audio"
-                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]"
-                  >
-                    {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                  </button>
-                  <div className="flex h-8 items-center gap-1 rounded-sm border border-white/14 bg-[#090d14]/86 px-1.5" title="Nepali Cultural & Regional Folk Music Radio (Original copyright-safe melodies)">
-                    <Music className="h-3 w-3 text-[#f0b43b] shrink-0" />
-                    <select
-                      aria-label="Nepali Folk Music Station"
-                      value={musicTrack}
-                      onChange={(e) => {
-                        const tr = e.target.value as MusicTrack;
-                        setMusicTrack(tr);
-                        engineRef.current?.setMusicTrack(tr);
-                      }}
-                      className="bg-transparent text-[10px] font-bold text-[#dce3ee] outline-none cursor-pointer pr-0.5"
-                    >
-                      <option value="off" className="bg-[#0e141f] text-white">Off</option>
-                      <option value="bansuri" className="bg-[#0e141f] text-white">Bansuri</option>
-                      <option value="selo" className="bg-[#0e141f] text-white">Tamang Selo</option>
-                      <option value="dhime" className="bg-[#0e141f] text-white">Newari Dhime</option>
-                      <option value="tharu" className="bg-[#0e141f] text-white">Tharu Dhol</option>
-                      <option value="sherpa" className="bg-[#0e141f] text-white">Sherpa Chime</option>
-                      <option value="dohori" className="bg-[#0e141f] text-white">Lok Dohori</option>
-                      <option value="thamel" className="bg-[#0e141f] text-white">Thamel Folk</option>
-                    </select>
-                  </div>
                   <button
                     type="button"
                     onClick={() => engineRef.current?.togglePause()}
                     title="Pause (Esc)"
-                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]"
+                    className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/15 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]"
                   >
                     <Pause className="h-4 w-4" />
                   </button>
+
+                  {/* 1-Click Nepal Places Quick-Travel Drawer */}
+                  {travelOpen && (
+                    <div className="absolute right-0 top-10 z-40 w-80 rounded-sm border border-[#4ec898]/45 bg-[#090f16]/96 p-3 shadow-2xl">
+                      <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                        <div>
+                          <div className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#7ef2c2]">
+                            Quick Travel · Nepal Free Roam
+                          </div>
+                          <div className="text-[11px] text-white/65">
+                            Jump seamlessly to live 3D streets &amp; shops
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTravelOpen(false)}
+                          className="rounded-sm p-1 text-white/60 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="mt-2 grid max-h-60 grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+                        {NEPAL_CITIES.slice(0, 14).map((city) => (
+                          <button
+                            key={city.id}
+                            type="button"
+                            onClick={() =>
+                              handleTeleportToGps(city.lat, city.lng, `${city.name} (${city.province})`)
+                            }
+                            className="flex flex-col rounded-sm border border-white/10 bg-white/5 px-2.5 py-1.5 text-left transition hover:border-[#4ec898] hover:bg-[#10291e]"
+                          >
+                            <span className="truncate text-[11px] font-extrabold text-white">
+                              {city.name}
+                            </span>
+                            <span className="truncate text-[9px] text-white/55">
+                              {city.defaultElevationM}m · {city.nepaliName}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTravelOpen(false);
+                          handleOpenMap();
+                        }}
+                        className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-sm border border-[#f0b43b]/55 bg-[#231b0c] py-1.5 text-[11px] font-extrabold text-[#ffd466] hover:bg-[#332610]"
+                      >
+                        <Compass className="h-3.5 w-3.5" />
+                        Open Full 24-City Nepal Atlas (M)
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Collapsible Tools Drawer */}
+                  {toolsOpen && (
+                    <div className="absolute right-0 top-10 z-40 w-72 rounded-sm border border-white/18 bg-[#0a0f18]/96 p-3 shadow-2xl">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            engineRef.current?.toggleOnFoot();
+                            setToolsOpen(false);
+                          }}
+                          className={`flex items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-[11px] font-bold ${
+                            hud.onFoot
+                              ? 'border-[#4ade80] bg-[#10301c] text-[#86efac]'
+                              : 'border-white/12 bg-white/5 text-white hover:border-[#4ade80]'
+                          }`}
+                        >
+                          <Footprints className="h-3.5 w-3.5" />
+                          {hud.onFoot ? 'Drive (U)' : 'Walk (U)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            engineRef.current?.spawnAtAirport();
+                            setToolsOpen(false);
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-white/12 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-[#9cd4ff] hover:border-[#63b6ff]"
+                        >
+                          <Plane className="h-3.5 w-3.5" />
+                          Airport (G)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWheelOpen(true);
+                            setToolsOpen(false);
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-white/12 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-white hover:border-[#38bdf8]"
+                        >
+                          <Zap className="h-3.5 w-3.5 text-[#38bdf8]" />
+                          Gadgets (Y)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engineRef.current?.cycleGroundMapMode()}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-[#4ade80]/40 bg-[#0e2618] px-2 py-1.5 text-[11px] font-bold text-[#86efac] hover:border-[#4ade80]"
+                        >
+                          <MapIcon className="h-3.5 w-3.5" />
+                          {hud.groundMapMode === 'hybrid'
+                            ? '3D Hybrid'
+                            : hud.groundMapMode === 'sat'
+                            ? '3D Sat'
+                            : '3D OSM'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engineRef.current?.toggleSlowMo()}
+                          className={`flex items-center justify-center gap-1.5 rounded-sm border px-2 py-1.5 text-[11px] font-bold ${
+                            hud.slowMo
+                              ? 'border-[#66b3ff] bg-[#142c44] text-[#c2e4ff]'
+                              : 'border-white/12 bg-white/5 text-white hover:border-[#66b3ff]'
+                          }`}
+                        >
+                          <Timer className="h-3.5 w-3.5" />
+                          Slow-Mo (T)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsOpen(false);
+                            handleOpenPhotoMode();
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-white/12 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-white hover:border-[#f0b43b]"
+                        >
+                          <Aperture className="h-3.5 w-3.5" />
+                          Photo Mode
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setToolsOpen(false);
+                            handleOpenMap();
+                          }}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-white/12 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-[#f0b43b] hover:border-[#f0b43b]"
+                        >
+                          <Compass className="h-3.5 w-3.5" />
+                          Nepal Atlas (M)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleMute}
+                          className="flex items-center justify-center gap-1.5 rounded-sm border border-white/12 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-white hover:border-[#f0b43b]"
+                        >
+                          {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                          {muted ? 'Unmute' : 'Mute'}
+                        </button>
+                      </div>
+
+                      <div className="mt-2.5 border-t border-white/10 pt-2.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-white/55">
+                          <span>Voice</span>
+                          <div className="flex gap-1">
+                            {([
+                              { id: 'en', label: 'EN' },
+                              { id: 'ne', label: 'ने' },
+                              { id: 'both', label: 'Both' },
+                              { id: 'off', label: 'Off' },
+                            ] as const).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => handleSetVoiceLang(opt.id)}
+                                className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold ${
+                                  voiceLang === opt.id
+                                    ? 'bg-[#f0b43b] text-[#11151c]'
+                                    : 'bg-white/8 text-[#b5c0d0] hover:text-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[10px] font-bold text-white/55">
+                          <span className="flex items-center gap-1">
+                            <Music className="h-3 w-3 text-[#f0b43b]" />
+                            Radio
+                          </span>
+                          <select
+                            aria-label="Nepali Folk Music Station"
+                            value={musicTrack}
+                            onChange={(e) => {
+                              const tr = e.target.value as MusicTrack;
+                              setMusicTrack(tr);
+                              engineRef.current?.setMusicTrack(tr);
+                            }}
+                            className="rounded-sm border border-white/12 bg-[#121926] px-2 py-1 text-[10px] font-bold text-white outline-none"
+                          >
+                            <option value="off">Off</option>
+                            <option value="bansuri">Bansuri</option>
+                            <option value="selo">Tamang Selo</option>
+                            <option value="dhime">Newari Dhime</option>
+                            <option value="tharu">Tharu Dhol</option>
+                            <option value="sherpa">Sherpa Chime</option>
+                            <option value="dohori">Lok Dohori</option>
+                            <option value="thamel">Thamel Folk</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -2164,6 +2286,7 @@ export default function App() {
                 health={hud.health}
                 armor={hud.armor}
                 stamina={hud.stamina}
+                locationLabel={customLocationName || originCity?.name || currentStage.name}
                 onExpandMap={handleOpenMap}
               />
             ) : (
@@ -2988,6 +3111,7 @@ export default function App() {
               }
             : null
         }
+        onTeleportToGps={handleTeleportToGps}
       />
 
       {/* ============================ AIRPORT HANGAR LIVE VEHICLE SWITCHER ============================ */}
@@ -3045,16 +3169,19 @@ export default function App() {
         </div>
       )}
 
-      {/* ============================ INTERACTIVE NEPALI ROADSIDE SHOP ============================ */}
-      {shopOpen && hud.nearbyShop && hud.phase === 'racing' && (
+      {/* ============================ INTERACTIVE NEPALI BAZAAR & ROADSIDE SHOP ============================ */}
+      {shopOpen && hud.phase === 'racing' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
-          <div className="w-full max-w-md overflow-hidden rounded-sm border border-[#f0b43b]/60 bg-[#14110b] shadow-2xl">
+          <div className="w-full max-w-lg overflow-hidden rounded-sm border border-[#f0b43b]/60 bg-[#14110b] shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 bg-[#231a0c] px-4 py-3">
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#ffd466]">
-                  {hud.nearbyShop.subtitle}
+                  {hud.nearbyShop?.subtitle ??
+                    `${customLocationName || originCity?.name || 'Nepal'} · Local Market & Tea Stall`}
                 </div>
-                <h3 className="text-base font-black text-white">{hud.nearbyShop.name}</h3>
+                <h3 className="text-base font-black text-white">
+                  {hud.nearbyShop?.name ?? 'Nepali Bazaar, Chiya Pasal & Ride Stand'}
+                </h3>
               </div>
               <div className="flex items-center gap-2">
                 <span className="font-mono-num text-xs font-bold text-[#ffd466]">
@@ -3069,25 +3196,37 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div className="space-y-2 p-3">
+            <div className="max-h-[75vh] space-y-2.5 overflow-y-auto p-3.5">
               {([
                 {
                   id: 'chiya',
-                  title: hud.nearbyShop.kind === 'fuel' ? 'Full Petrol / Diesel & Nitro Tank' : 'Himalayan Masala Chiya & Java Espresso',
-                  desc: 'Instantly refills 100% Nitro & Twin-Turbo reserves',
+                  title:
+                    hud.nearbyShop?.kind === 'fuel'
+                      ? 'Full Petrol / Diesel & Nitro Tank'
+                      : 'Himalayan Masala Chiya & Sel Roti',
+                  desc: 'Instantly refills 100% Nitro, Stamina & Twin-Turbo reserves',
                   cost: 25,
                   kind: 'refill' as const,
                   en: 'Refilled and energized! Ready to roll.',
-                  ne: 'ट्याङ्की फुल भयो! अब अगाडि बढ्नुहोस्।',
+                  ne: 'चिया र सेलरोटी तयार छ! अब अगाडि बढ्नुहोस्।',
                 },
                 {
                   id: 'momo',
-                  title: 'Hot Everest Momo Plate & Apple Pie',
-                  desc: 'Refills Nitro + triggers a burst of highway turbo speed',
+                  title: 'Hot Everest Momo Plate & Thukpa',
+                  desc: 'Restores health + triggers a burst of highway turbo speed',
                   cost: 60,
                   kind: 'boost' as const,
-                  en: 'Delicious! Turbo boost activated.',
+                  en: 'Delicious Momo! Turbo speed activated.',
                   ne: 'मीठो म:म! टर्बो स्पिड सुरु भयो।',
+                },
+                {
+                  id: 'repair',
+                  title: 'Roadside Workshop Repair & Full Service',
+                  desc: 'Restores 100% Health, Armor & Vehicle Durability',
+                  cost: 45,
+                  kind: 'repair' as const,
+                  en: 'Vehicle serviced and shining like new!',
+                  ne: 'गाडी मर्मत भयो, अब ढुक्क भएर चलाउनुहोस्।',
                 },
                 {
                   id: 'khata',
@@ -3118,7 +3257,11 @@ export default function App() {
                           saveGarage(next);
                           return next;
                         });
-                        engineRef.current?.applyShopPurchaseEffect(item.kind, item.en, item.ne);
+                        if (item.kind === 'repair') {
+                          engineRef.current?.restoreVitals('all');
+                        } else {
+                          engineRef.current?.applyShopPurchaseEffect(item.kind, item.en, item.ne);
+                        }
                         setShopOpen(false);
                       }}
                       className={`shrink-0 rounded-sm px-3 py-1.5 text-[11px] font-black transition ${
@@ -3132,6 +3275,43 @@ export default function App() {
                   </div>
                 );
               })}
+
+              {/* Instant Local Nepal Ride Switcher right inside the Bazaar */}
+              <div className="border-t border-white/10 pt-2.5">
+                <div className="mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#7ef2c2]">
+                  Local Street Rides · Instant Switch
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {BIKE_FLEET.filter(
+                    (b) =>
+                      b.style === 'tempo' ||
+                      b.style === 'rickshaw' ||
+                      b.style === 'cycle'
+                  ).map((ride) => (
+                    <button
+                      key={ride.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedBike(ride);
+                        engineRef.current?.summonVehicleNow(
+                          ride,
+                          garage.liveries[ride.id],
+                          garage.upgrades[ride.id]
+                        );
+                        setShopOpen(false);
+                      }}
+                      className={`rounded-sm border px-2 py-2 text-center transition ${
+                        selectedBike.id === ride.id
+                          ? 'border-[#4ec898] bg-[#10291e] text-[#86efac]'
+                          : 'border-white/12 bg-[#1c160e] text-white hover:border-[#4ec898]'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">{ride.name}</div>
+                      <div className="text-[9px] text-white/55">{ride.badge}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -3537,5 +3717,21 @@ export default function App() {
         }}
       />
     </div>
+  );
+
+  if (!GOOGLE_MAPS_KEY) {
+    return appShell;
+  }
+
+  return (
+    <APIProvider
+      apiKey={GOOGLE_MAPS_KEY}
+      libraries={['maps', 'maps3d', 'marker', 'routes', 'streetView']}
+      language="en"
+      region="NP"
+      onError={() => setQuotaExceeded(true)}
+    >
+      {appShell}
+    </APIProvider>
   );
 }

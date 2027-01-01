@@ -23,6 +23,13 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
+// Dedicated v1beta audio client for Gemini 3.8 Flash Lite TTS (native Nepali & English voices)
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
 interface LiveWeatherCache {
   fetchedAt: number;
   cities: Record<string, LiveCityWeather>;
@@ -542,6 +549,81 @@ app.post('/api/city-intel', async (req, res) => {
         err instanceof Error
           ? err.message
           : 'Failed to retrieve live Google Maps intel.',
+    });
+  }
+});
+
+// Cached Native Nepali & English Voice Commentary powered by Gemini 3.8 Flash Lite TTS
+const ttsCache = new Map<string, Buffer>();
+const TTS_CACHE_MAX = 80;
+
+app.post('/api/tts', async (req, res) => {
+  const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const lang = req.body?.lang === 'ne-NP' ? 'ne-NP' : 'en-US';
+  if (!rawText || rawText.length > 260) {
+    res.status(400).json({ error: 'Provide commentary text (1-260 chars).' });
+    return;
+  }
+  const cacheKey = `${lang}:${rawText}`;
+  const cached = ttsCache.get(cacheKey);
+  if (cached) {
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(cached);
+    return;
+  }
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({ error: 'TTS API key unavailable.' });
+    return;
+  }
+  try {
+    const isNepali = lang === 'ne-NP';
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: rawText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: isNepali
+                ? 'Warm, natural native Nepali radio broadcaster speaking authentic Kathmandu Nepali clearly and enthusiastically'
+                : 'Crisp, enthusiastic motorsport rally race announcer',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: lang,
+            voice: isNepali ? 'Puck' : 'Kore',
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      res.status(502).json({ error: 'No audio returned by TTS model.' });
+      return;
+    }
+    const wavBuffer = Buffer.from(audio.data, 'base64');
+    if (ttsCache.size >= TTS_CACHE_MAX) {
+      const oldestKey = ttsCache.keys().next().value;
+      if (oldestKey) ttsCache.delete(oldestKey);
+    }
+    ttsCache.set(cacheKey, wavBuffer);
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(wavBuffer);
+  } catch (err) {
+    console.error('Gemini TTS error:', err);
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'TTS generation failed.',
     });
   }
 });

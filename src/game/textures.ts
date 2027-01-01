@@ -616,3 +616,225 @@ export function createLiveryTexture(livery: BikeLivery): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   return tex;
 }
+
+/** Authentic Department of Roads Nepal reflective green overhead highway sign gantry */
+export function createHighwayGantryTexture(
+  routeCode: string,
+  destEnglish: string,
+  destNepali: string,
+  kmLabel: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // Reflective highway green base
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#0a613a');
+  grad.addColorStop(0.5, '#0d7244');
+  grad.addColorStop(1, '#084e2e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 1024, 256);
+
+  // Crisp white reflective outer border
+  ctx.strokeStyle = '#eef4f0';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(14, 14, 996, 228);
+
+  // Highway route shield on left (e.g. H04 / NH02)
+  ctx.fillStyle = '#f2b824';
+  ctx.fillRect(36, 36, 138, 184);
+  ctx.strokeStyle = '#14171a';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(42, 42, 126, 172);
+  ctx.fillStyle = '#111418';
+  ctx.font = '900 44px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(routeCode, 105, 102);
+  ctx.font = '800 22px system-ui, sans-serif';
+  ctx.fillText('NEPAL', 105, 152);
+  ctx.font = '700 18px system-ui, sans-serif';
+  ctx.fillText('HIGHWAY', 105, 180);
+
+  // Destination text (English + Devanagari)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 54px system-ui, sans-serif';
+  ctx.fillText(destEnglish.toUpperCase(), 202, 92);
+
+  ctx.fillStyle = '#d7f3e3';
+  ctx.font = '700 34px system-ui, sans-serif';
+  ctx.fillText(destNepali, 204, 152);
+
+  // Distance badge & upward lane arrows on right
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 34px system-ui, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(kmLabel, 976, 90);
+
+  // Painted white downward lane arrows at bottom
+  for (const ax of [320, 620, 880]) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(ax, 224);
+    ctx.lineTo(ax - 22, 192);
+    ctx.lineTo(ax - 9, 192);
+    ctx.lineTo(ax - 9, 172);
+    ctx.lineTo(ax + 9, 172);
+    ctx.lineTo(ax + 9, 192);
+    ctx.lineTo(ax + 22, 192);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Subtle brushed aluminum sheen streaks
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  for (let i = 0; i < 40; i++) {
+    ctx.fillRect(0, i * 6.5, 1024, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** High-visibility yellow/black motorsport hairpin chevron sign */
+export function createChevronSignTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#f2b824';
+  ctx.fillRect(0, 0, 512, 192);
+
+  ctx.fillStyle = '#14171c';
+  for (let x = -40; x < 540; x += 130) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 64, 0);
+    ctx.lineTo(x + 114, 96);
+    ctx.lineTo(x + 64, 192);
+    ctx.lineTo(x, 192);
+    ctx.lineTo(x + 50, 96);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 504, 184);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Himalayan dry-stacked slate retaining wall texture with moss & mortar shadows */
+export function createStoneWallTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#2c2f33';
+  ctx.fillRect(0, 0, 512, 256);
+
+  const rows = 8;
+  const rowH = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = (r % 2) * -32;
+    while (x < 512) {
+      const w = 44 + Math.random() * 58;
+      const shade = 82 + Math.floor(Math.random() * 44);
+      const warm = Math.floor(Math.random() * 14);
+      ctx.fillStyle = `rgb(${shade + warm}, ${shade + Math.floor(warm * 0.6)}, ${shade - 4})`;
+      ctx.fillRect(x + 2, r * rowH + 2, w - 4, rowH - 4);
+      // Stone bevel highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(x + 2, r * rowH + 2, w - 4, 3);
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(x + 2, (r + 1) * rowH - 4, w - 4, 3);
+      x += w;
+    }
+  }
+
+  // Subtle Himalayan damp moss streaks near base
+  for (let i = 0; i < 65; i++) {
+    ctx.fillStyle = 'rgba(46, 86, 44, 0.24)';
+    ctx.beginPath();
+    ctx.ellipse(
+      Math.random() * 512,
+      165 + Math.random() * 90,
+      8 + Math.random() * 22,
+      4 + Math.random() * 10,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/** Motorsport / Nepal Rally trackside safety barrier board texture */
+export function createRallyBoardTexture(
+  title: string,
+  subtitle: string,
+  bgHex: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, 512, 128);
+
+  // Diagonal racing stripe accent
+  ctx.fillStyle = accentHex;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(54, 0);
+  ctx.lineTo(28, 128);
+  ctx.lineTo(0, 128);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(458, 0);
+  ctx.lineTo(512, 0);
+  ctx.lineTo(512, 128);
+  ctx.lineTo(484, 128);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 44px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 256, 52);
+
+  ctx.fillStyle = accentHex;
+  ctx.font = '700 22px system-ui, sans-serif';
+  ctx.fillText(subtitle, 256, 98);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(2, 2, 508, 124);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

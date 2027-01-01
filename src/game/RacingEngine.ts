@@ -446,6 +446,7 @@ export class RacingEngine {
   private hasLastDistPos = false;
   private plateText = 'BA 01 CHA 8848';
   private groundMapMode: GroundMapMode = 'hybrid';
+  private customAnchor: { lat: number; lng: number } | null = null;
   private underglowHex = '';
   private underglowMesh: THREE.Mesh | null = null;
   private underglowLight: THREE.PointLight | null = null;
@@ -552,30 +553,31 @@ export class RacingEngine {
     this.camera = new THREE.PerspectiveCamera(60, width / height, 0.25, 4800);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.035).texture;
     pmrem.dispose();
 
-    this.hemiLight = new THREE.HemisphereLight(0xb2d4f5, 0x324d30, 0.88);
+    this.hemiLight = new THREE.HemisphereLight(0xc4e2ff, 0x2d3c27, 0.86);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.2);
-    this.sunLight.position.set(60, 110, 45);
+    // Golden-afternoon Himalayan raking sunlight for dramatic asphalt reflections & crisp shadows
+    this.sunLight = new THREE.DirectionalLight(0xffedd0, 2.85);
+    this.sunLight.position.set(92, 108, 64);
     this.sunLight.castShadow = !this.isSoftwareGl;
     this.sunLight.shadow.mapSize.set(this.isSoftwareGl ? 1024 : 2048, this.isSoftwareGl ? 1024 : 2048);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 340;
-    const d = 78;
+    this.sunLight.shadow.camera.far = 380;
+    const d = 88;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.025;
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x8bb6e3, 0.62);
-    this.rimLight.position.set(-40, 35, -50);
+    this.rimLight = new THREE.DirectionalLight(0x88bae8, 0.72);
+    this.rimLight.position.set(-58, 42, -68);
     this.scene.add(this.rimLight);
 
     // Volumetric FBM cloud + Rayleigh/Mie atmospheric scattering + night starfield sky dome
@@ -676,22 +678,11 @@ export class RacingEngine {
     this.skyDome = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyDome);
 
-    // GPU Post-Processing pipeline: selective-threshold UnrealBloom + cinematic speed-grade
-    if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
-      this.composer.setSize(width, height);
-      this.composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.floor(width / 2), Math.floor(height / 2)),
-        0.28,
-        0.48,
-        0.88
-      );
-      this.composer.addPass(this.bloomPass);
-      this.speedGradePass = new ShaderPass(SpeedGradeShader);
-      this.composer.addPass(this.speedGradePass);
-    }
+    // Direct hardware MSAA rendering with native ACESFilmicToneMapping + sRGB output
+    // (avoids UnrealBloom glare/darkening artifacts over buildings & terrain when passing bright lights)
+    this.composer = null;
+    this.bloomPass = null;
+    this.speedGradePass = null;
 
     this.shadowTexture = createContactShadowTexture();
 
@@ -911,23 +902,26 @@ export class RacingEngine {
       this.sunLight.intensity = 1.35;
       fogDensity = 0.0018;
     } else if (biome === 'terai') {
-      top.setHex(0x3a648a);
-      horizon.setHex(0xe3d1ae);
-      sunCol.setHex(0xffe1b5);
-      this.sunLight.color.setHex(0xffebd0);
-      this.sunLight.intensity = 2.0;
+      top.setHex(0x2f5f8f);
+      horizon.setHex(0xe5d3b2);
+      sunCol.setHex(0xffe6bd);
+      this.sunLight.color.setHex(0xffefd4);
+      this.sunLight.intensity = 2.55;
+      fogDensity = 0.00055;
     } else if (biome === 'himalaya') {
-      top.setHex(0x1f4970);
-      horizon.setHex(0xd6e1ea);
-      sunCol.setHex(0xfff5de);
-      this.sunLight.color.setHex(0xfff4df);
-      this.sunLight.intensity = 1.98;
+      top.setHex(0x16426e);
+      horizon.setHex(0xd2e0ee);
+      sunCol.setHex(0xfff6e2);
+      this.sunLight.color.setHex(0xfff5e3);
+      this.sunLight.intensity = 2.6;
+      fogDensity = 0.00042;
     } else {
-      top.setHex(0x285587);
-      horizon.setHex(0xcfdbe6);
-      sunCol.setHex(0xfff1cc);
-      this.sunLight.color.setHex(0xffefd6);
-      this.sunLight.intensity = 1.88;
+      top.setHex(0x1e4e84);
+      horizon.setHex(0xcbdbe9);
+      sunCol.setHex(0xfff2d2);
+      this.sunLight.color.setHex(0xfff1db);
+      this.sunLight.intensity = 2.5;
+      fogDensity = 0.00048;
     }
 
     const skyUniforms = (this.skyDome.material as THREE.ShaderMaterial).uniforms;
@@ -1022,7 +1016,8 @@ export class RacingEngine {
       this.maxAnisotropy,
       this.wetness,
       this.routeMetrics,
-      this.shadowTexture
+      this.shadowTexture,
+      this.customAnchor
     );
     this.track.setGroundMapMode(this.groundMapMode);
     this.scene.add(this.track.group);
@@ -1336,12 +1331,32 @@ export class RacingEngine {
     this.weather = weather;
     this.routeMetrics = routeMetrics ?? null;
     this.ghostSamples = ghostSamples ?? [];
+    this.customAnchor = null;
     this.rebuildWorld();
     if (startImmediately) {
       this.startRace();
     } else {
       this.emitHud();
     }
+  }
+
+  public teleportToGps(lat: number, lng: number) {
+    this.customAnchor = { lat, lng };
+    this.rebuildWorld();
+    this.startFreeRoam();
+    if (this.track) {
+      const groundY = this.track.groundHeightAt(0, 0);
+      this.freePos.set(0, groundY, 0);
+      this.playerSpeed = 0;
+      this.freeAltAgl = 0;
+      if (this.playerRig) {
+        this.playerRig.root.position.set(0, groundY, 0);
+      }
+      if (this.onFoot) {
+        this.walkerPos.set(0, groundY, 0);
+      }
+    }
+    this.emitHud();
   }
 
   public setWeatherOverride(override: WeatherOverride) {
@@ -1389,7 +1404,7 @@ export class RacingEngine {
     this.hornCooldown = 0.6;
     this.hornActiveTimer = 0.34;
     const vClass: VehicleClass = this.bike.vehicleClass ?? 'bike';
-    this.audio.playHorn(vClass);
+    this.audio.playHorn(vClass, this.bike.style);
     let trafficAhead = false;
     // Realistic Nepali highway response: nearby trucks/jeeps edge slightly away when honked at!
     if (this.track && this.phase === 'racing') {
@@ -2573,7 +2588,7 @@ export class RacingEngine {
       this.playerRig.shadowMesh.position.y = 0.04 - this.freeAltAgl;
       this.playerRig.shadowMesh.scale.setScalar(Math.max(0.28, 1 - this.freeAltAgl * 0.012));
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
-      beamMat.opacity = this.headlightsBoost ? 0.52 : !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      beamMat.opacity = this.headlightsBoost ? 0.14 : !this.isDay ? 0.09 : 0;
       this.playerRig.riderTorso.visible =
         this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
     } else {
@@ -2598,7 +2613,7 @@ export class RacingEngine {
       this.playerRig.shadowMesh.scale.setScalar(Math.max(0.3, 1 - alt * 0.02));
 
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
-      beamMat.opacity = this.headlightsBoost ? 0.52 : !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      beamMat.opacity = this.headlightsBoost ? 0.14 : !this.isDay ? 0.09 : 0;
       this.playerRig.riderTorso.visible =
         this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
     }
@@ -2628,7 +2643,7 @@ export class RacingEngine {
       r.rig.root.rotation.x = Math.asin(THREE.MathUtils.clamp(_tan.y, -0.5, 0.5));
       r.rig.bodyLean.rotation.z = -r.lean * leanFactor;
       const rBeam = r.rig.headlightBeam.material as THREE.MeshBasicMaterial;
-      rBeam.opacity = !this.isDay ? 0.16 : this.wetness > 0.4 ? 0.08 : 0;
+      rBeam.opacity = !this.isDay ? 0.07 : 0;
     }
 
     for (const t of this.traffic) {
@@ -3162,7 +3177,7 @@ export class RacingEngine {
       const wRot = (this.playerSpeed * simDt) / 0.36;
       this.playerRig.frontWheel.rotation.x -= wRot;
       this.playerRig.rearWheel.rotation.x -= wRot;
-      this.playerRig.tailLightMat.emissiveIntensity = brake ? 4.6 : 1.15;
+      this.playerRig.tailLightMat.emissiveIntensity = brake ? 1.85 : 0.65;
       const blinkOn = Math.sin(this.skyTime * 9) > 0;
       const leftOn = this.hazardLights || left;
       const rightOn = this.hazardLights || right;
@@ -3174,10 +3189,10 @@ export class RacingEngine {
         ? 'right'
         : 'off';
       if (this.playerRig.leftBlinkMat) {
-        this.playerRig.leftBlinkMat.emissiveIntensity = leftOn && blinkOn ? 4.8 : 0.08;
+        this.playerRig.leftBlinkMat.emissiveIntensity = leftOn && blinkOn ? 2.1 : 0.08;
       }
       if (this.playerRig.rightBlinkMat) {
-        this.playerRig.rightBlinkMat.emissiveIntensity = rightOn && blinkOn ? 4.8 : 0.08;
+        this.playerRig.rightBlinkMat.emissiveIntensity = rightOn && blinkOn ? 2.1 : 0.08;
       }
       const flameScale = this.boosting ? 0.85 + Math.random() * 0.35 : 0.01;
       this.playerRig.nitroFlame.scale.set(flameScale, flameScale, flameScale * 1.45);
@@ -3926,7 +3941,8 @@ export class RacingEngine {
       this.getCurrentElevationM(),
       timeScale,
       this.bike.vehicleClass ?? 'bike',
-      this.bike.id === 'sajha-ev-bus'
+      this.bike.id === 'sajha-ev-bus' || this.bike.id === 'kathmandu-safa-tempo',
+      this.bike.style === 'cycle'
     );
   }
 
@@ -4565,17 +4581,14 @@ export class RacingEngine {
       policeChasing: this.wantedLevel > 0 && this.phase === 'racing',
       ...(() => {
         const originC = CITY_BY_ID[this.stage.originId];
-        const destC = CITY_BY_ID[this.stage.destinationId];
-        const frac = this.freeRoam
-          ? 0.5
-          : THREE.MathUtils.clamp(playerTotalDist / Math.max(1, totalRaceLen), 0, 1);
+        const baseLat = this.customAnchor ? this.customAnchor.lat : originC ? originC.lat : 27.7172;
+        const baseLng = this.customAnchor ? this.customAnchor.lng : originC ? originC.lng : 85.324;
         const activePos = this.onFoot && this.walkerRig
           ? this.walkerPos
           : this.playerRig?.root.position;
-        const worldOffLat = ((activePos?.z ?? 0) / 111000) * -2.2;
-        const worldOffLng = ((activePos?.x ?? 0) / 98000) * 2.2;
-        const baseLat = originC && destC ? originC.lat + (destC.lat - originC.lat) * frac : 27.7172;
-        const baseLng = originC && destC ? originC.lng + (destC.lng - originC.lng) * frac : 85.324;
+        const metersPerDegLng = 111320 * Math.cos((baseLat * Math.PI) / 180);
+        const worldOffLat = -(activePos?.z ?? 0) / 111132;
+        const worldOffLng = (activePos?.x ?? 0) / Math.max(1, metersPerDegLng);
         const rawYaw = this.onFoot ? this.walkerYaw : this.playerRig?.root.rotation.y ?? 0;
         const headingDeg = ((Math.round((-rawYaw * 180) / Math.PI) % 360) + 360) % 360;
         let nearAirportHangar = false;

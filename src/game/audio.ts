@@ -11,23 +11,138 @@ export type MusicTrack =
   | 'thamel';
 
 function makeDriveCurve(amount: number) {
-  const n = 256;
+  const n = 512;
   const curve = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const x = (i * 2) / n - 1;
-    curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+    // Soft tube-like asymmetric warmth (no harsh square clipping)
+    curve[i] = Math.tanh(x * (1 + amount * 0.08) + 0.04 * x * x);
   }
   return curve;
+}
+
+/** Generate a warm, natural stereo Himalayan Valley / Acoustic Hall impulse response */
+function createValleyReverbImpulse(ctx: AudioContext, durationSec = 1.65): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const len = Math.floor(rate * durationSec);
+  const impulse = ctx.createBuffer(2, len, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / len;
+      // Smooth exponential decay with gentle early reflection bloom
+      const env = Math.pow(1 - t, 2.75) * (0.25 + 0.75 * Math.min(1, i / (rate * 0.025)));
+      const white = Math.random() * 2 - 1;
+      // Simple one-pole low-pass to keep reverb warm and natural like wooden/mountain acoustics
+      lp = lp * 0.72 + white * 0.28;
+      data[i] = lp * env * 0.65;
+    }
+  }
+  return impulse;
+}
+
+/** Generate organic pink/brown noise for realistic tire roar, exhaust rumble & flute breath */
+function createColoredNoiseBuffer(ctx: AudioContext, durationSec = 2.5): AudioBuffer {
+  const len = Math.floor(ctx.sampleRate * durationSec);
+  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+  const out = buffer.getChannelData(0);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.997 * b0 + white * 0.029;
+    b1 = 0.985 * b1 + white * 0.032;
+    b2 = 0.950 * b2 + white * 0.048;
+    out[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.18) * 1.45));
+  }
+  return buffer;
+}
+
+/** Generate a warm, realistic physical Karplus-Strong plucked acoustic string (Tungna / Folk Guitar / Sarangi pizzicato) */
+function createKarplusStrongBuffer(
+  ctx: AudioContext,
+  freq: number,
+  durationSec = 0.75,
+  damping = 0.992
+): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const len = Math.max(128, Math.floor(sr * durationSec));
+  const buf = ctx.createBuffer(1, len, sr);
+  const out = buf.getChannelData(0);
+  const period = Math.max(8, Math.round(sr / Math.max(55, freq)));
+  const ring = new Float32Array(period);
+  // Warm finger-plucked initial excitation (low-passed noise burst)
+  let prevNoise = 0;
+  for (let i = 0; i < period; i++) {
+    const n = Math.random() * 2 - 1;
+    prevNoise = prevNoise * 0.55 + n * 0.45;
+    ring[i] = prevNoise;
+  }
+  let idx = 0;
+  let prev = ring[period - 1];
+  for (let i = 0; i < len; i++) {
+    const cur = ring[idx];
+    const nextVal = damping * 0.5 * (cur + prev);
+    ring[idx] = nextVal;
+    prev = cur;
+    // Gentle fade-out at tail to avoid clicks
+    const env = i < 64 ? i / 64 : i > len - 400 ? (len - i) / 400 : 1;
+    out[i] = nextVal * env * 0.85;
+    idx = (idx + 1) % period;
+  }
+  return buf;
+}
+
+/** Build authentic custom harmonic PeriodicWaves so engines & instruments never sound like buzzing synths */
+function createEngineWave(ctx: AudioContext, kind: 'bike' | 'car' | 'heavy' | 'sarangi'): PeriodicWave {
+  const harmonics = 16;
+  const real = new Float32Array(harmonics);
+  const imag = new Float32Array(harmonics);
+  if (kind === 'bike') {
+    // Smooth 4-stroke motorcycle combustion harmonics (rich lower harmonics, gentle upper rolloff)
+    const amps = [0, 1.0, 0.72, 0.42, 0.28, 0.14, 0.16, 0.08, 0.07, 0.04, 0.03, 0.02, 0.015, 0.01, 0.008, 0.005];
+    for (let i = 1; i < harmonics; i++) imag[i] = amps[i];
+  } else if (kind === 'car') {
+    // Deep warm sports/SUV exhaust spectrum
+    const amps = [0, 1.0, 0.82, 0.38, 0.45, 0.18, 0.2, 0.08, 0.08, 0.04, 0.03, 0.02, 0.01, 0.008, 0.005, 0.004];
+    for (let i = 1; i < harmonics; i++) imag[i] = amps[i];
+  } else if (kind === 'heavy') {
+    // Heavy Himalayan Tata diesel truck/bus deep low-end purr
+    const amps = [0, 1.0, 0.62, 0.56, 0.28, 0.28, 0.14, 0.14, 0.08, 0.06, 0.04, 0.03, 0.02, 0.015, 0.01, 0.008];
+    for (let i = 1; i < harmonics; i++) imag[i] = amps[i];
+  } else {
+    // Warm bowed Nepali Sarangi string (soft rounded harmonic rolloff)
+    for (let i = 1; i < harmonics; i++) {
+      imag[i] = (1 / Math.pow(i, 1.45)) * (i % 2 === 0 ? 0.62 : 1.0);
+    }
+  }
+  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
 }
 
 export class RallyAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbSend: GainNode | null = null;
+
+  // Physical multi-layer engine synthesis
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
   private engineSubOsc: OscillatorNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
+  private engineBodyFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private engineWaves: Record<'bike' | 'car' | 'heavy' | 'sarangi', PeriodicWave> | null = null;
+
+  // Mechanical exhaust rumble + tire-on-asphalt rolling roar
+  private rumbleFilter: BiquadFilterNode | null = null;
+  private rumbleGain: GainNode | null = null;
+  private tireFilter: BiquadFilterNode | null = null;
+  private tireGain: GainNode | null = null;
+
+  // Aircraft / Helicopter propulsion
   private jetFilter: BiquadFilterNode | null = null;
   private jetGain: GainNode | null = null;
   private turbineOsc: OscillatorNode | null = null;
@@ -36,6 +151,8 @@ export class RallyAudio {
   private rotorGain: GainNode | null = null;
   private rotorLfo: OscillatorNode | null = null;
   private rotorLfoGain: GainNode | null = null;
+
+  // Ambient weather & road interaction
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
@@ -44,7 +161,9 @@ export class RallyAudio {
   private screechFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
   private nitroGain: GainNode | null = null;
+
   private noiseBuffer: AudioBuffer | null = null;
+  private coloredNoiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private voiceEnabled = true;
   private voiceLang: 'en' | 'ne' | 'both' | 'off' = 'both';
@@ -54,233 +173,376 @@ export class RallyAudio {
   private initialized = false;
   private lastGear = 1;
   private lastVehicleClass: VehicleClass = 'bike';
+
+  // Authentic Nepali folk music radio engine (off by default for clean realistic sound)
   private musicTrack: MusicTrack = 'off';
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicGain: GainNode | null = null;
+  private musicDryGain: GainNode | null = null;
+  private lastMelodyFreq = 587.33;
   private lastBirdTs = 0;
+
+  // Native Nepali & English Gemini TTS playback queue + audio cache
+  private ttsUrlCache = new Map<string, string>();
+  private ttsAudioEl: HTMLAudioElement | null = null;
+  private ttsGeneration = 0;
+  private pluckCache = new Map<string, AudioBuffer>();
 
   public unlock() {
     if (this.initialized) {
       if (this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+        void this.ctx.resume();
+      }
+      if (this.musicTrack !== 'off' && this.musicTimer === null) {
+        this.startMusicLoop();
       }
       return;
     }
     try {
       const AudioCtx =
         window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.48;
-      this.masterGain.connect(this.ctx.destination);
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
 
-      // Multi-oscillator piston/exhaust stack (dynamically shaped per vehicle class)
-      this.engineOsc1 = this.ctx.createOscillator();
-      this.engineOsc2 = this.ctx.createOscillator();
-      this.engineSubOsc = this.ctx.createOscillator();
-      this.engineOsc1.type = 'sawtooth';
-      this.engineOsc2.type = 'triangle';
-      this.engineSubOsc.type = 'triangle';
-      this.engineOsc1.frequency.value = 54;
-      this.engineOsc2.frequency.value = 108;
-      this.engineSubOsc.frequency.value = 27;
+      const master = ctx.createGain();
+      master.gain.value = this.muted ? 0 : 0.42;
 
-      const subGain = this.ctx.createGain();
-      subGain.gain.value = 0.34;
+      // Gentle master dynamics compressor to keep engines + Nepali folk music lush and punchy without distortion
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14;
+      comp.knee.value = 18;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.18;
+      master.connect(comp);
+      comp.connect(ctx.destination);
+      this.masterGain = master;
 
-      this.engineFilter = this.ctx.createBiquadFilter();
-      this.engineFilter.type = 'lowpass';
-      this.engineFilter.frequency.value = 340;
-      this.engineFilter.Q.value = 2.6;
+      // Warm Himalayan valley acoustic reverb bus (for Bansuri, Sarangi, Madal, Singing Bowl & Temple Bells)
+      const reverb = ctx.createConvolver();
+      reverb.buffer = createValleyReverbImpulse(ctx, 1.75);
+      const revReturn = ctx.createGain();
+      revReturn.gain.value = 0.36;
+      reverb.connect(revReturn);
+      revReturn.connect(master);
+      this.reverbNode = reverb;
 
-      // Subtle exhaust harmonic saturation so engines sound punchy & mechanical instead of raw synths
-      const exhaustDrive = this.ctx.createWaveShaper();
-      exhaustDrive.curve = makeDriveCurve(14);
-      exhaustDrive.oversample = '2x';
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.55;
+      revSend.connect(reverb);
+      this.reverbSend = revSend;
 
-      this.engineGain = this.ctx.createGain();
-      this.engineGain.gain.value = 0;
+      // Custom PeriodicWaves
+      this.engineWaves = {
+        bike: createEngineWave(ctx, 'bike'),
+        car: createEngineWave(ctx, 'car'),
+        heavy: createEngineWave(ctx, 'heavy'),
+        sarangi: createEngineWave(ctx, 'sarangi'),
+      };
 
-      this.engineOsc1.connect(exhaustDrive);
-      this.engineOsc2.connect(exhaustDrive);
-      this.engineSubOsc.connect(subGain);
-      subGain.connect(this.engineFilter);
-      exhaustDrive.connect(this.engineFilter);
-      this.engineFilter.connect(this.engineGain);
-      this.engineGain.connect(this.masterGain);
-
-      this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = 0.24;
-      this.musicGain.connect(this.masterGain);
-
-      this.engineOsc1.start();
-      this.engineOsc2.start();
-      this.engineSubOsc.start();
-
-      // Shared white noise buffer for wind, rain, tire screech, jet roar, rotor thump & nitro
-      const bufferSize = this.ctx.sampleRate * 2;
-      const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-      const data = noiseBuffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = Math.random() * 2 - 1;
+      // Shared white & warm pink/brown noise buffers
+      const whiteBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const wData = whiteBuf.getChannelData(0);
+      for (let i = 0; i < wData.length; i++) {
+        wData[i] = Math.random() * 2 - 1;
       }
-      this.noiseBuffer = noiseBuffer;
+      this.noiseBuffer = whiteBuf;
+      this.coloredNoiseBuffer = createColoredNoiseBuffer(ctx, 2.5);
 
-      // Turbojet / Afterburner roaring air-rush stack (F-16 Viper & Twin Otter airframe)
-      const jetSource = this.ctx.createBufferSource();
-      jetSource.buffer = noiseBuffer;
-      jetSource.loop = true;
-      this.jetFilter = this.ctx.createBiquadFilter();
-      this.jetFilter.type = 'bandpass';
-      this.jetFilter.frequency.value = 460;
-      this.jetFilter.Q.value = 0.65;
-      this.jetGain = this.ctx.createGain();
-      this.jetGain.gain.value = 0;
-      jetSource.connect(this.jetFilter);
-      this.jetFilter.connect(this.jetGain);
-      this.jetGain.connect(this.masterGain);
-      jetSource.start();
+      // Physical multi-cylinder engine bank (warm tube drive + resonant exhaust body filter!)
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const subOsc = ctx.createOscillator();
+      osc1.setPeriodicWave(this.engineWaves.bike);
+      osc2.setPeriodicWave(this.engineWaves.bike);
+      subOsc.type = 'sine';
+      osc1.frequency.value = 64;
+      osc2.frequency.value = 96;
+      subOsc.frequency.value = 32;
 
-      // High-pitched jet compressor / helicopter turbine whine
-      this.turbineOsc = this.ctx.createOscillator();
-      this.turbineOsc.type = 'sine';
-      this.turbineOsc.frequency.value = 980;
-      this.turbineGain = this.ctx.createGain();
-      this.turbineGain.gain.value = 0;
-      this.turbineOsc.connect(this.turbineGain);
-      this.turbineGain.connect(this.masterGain);
-      this.turbineOsc.start();
+      const osc1G = ctx.createGain();
+      const osc2G = ctx.createGain();
+      const subG = ctx.createGain();
+      osc1G.gain.value = 0.55;
+      osc2G.gain.value = 0.34;
+      subG.gain.value = 0.52;
 
-      // Helicopter main-rotor & turboprop rhythmic blade-slap pulse (lowpass noise modulated by LFO)
-      const rotorSource = this.ctx.createBufferSource();
-      rotorSource.buffer = noiseBuffer;
-      rotorSource.loop = true;
-      this.rotorFilter = this.ctx.createBiquadFilter();
-      this.rotorFilter.type = 'lowpass';
-      this.rotorFilter.frequency.value = 185;
-      this.rotorFilter.Q.value = 2.1;
-      this.rotorGain = this.ctx.createGain();
-      this.rotorGain.gain.value = 0;
-      const rotorModGain = this.ctx.createGain();
-      rotorModGain.gain.value = 0.55;
-      this.rotorLfo = this.ctx.createOscillator();
-      this.rotorLfo.type = 'sine';
-      this.rotorLfo.frequency.value = 13;
-      this.rotorLfoGain = this.ctx.createGain();
-      this.rotorLfoGain.gain.value = 0.45;
-      this.rotorLfo.connect(this.rotorLfoGain);
-      this.rotorLfoGain.connect(rotorModGain.gain);
-      rotorSource.connect(this.rotorFilter);
-      this.rotorFilter.connect(rotorModGain);
-      rotorModGain.connect(this.rotorGain);
-      this.rotorGain.connect(this.masterGain);
-      rotorSource.start();
-      this.rotorLfo.start();
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeDriveCurve(16);
+      shaper.oversample = '2x';
 
-      // Mountain wind gusts
-      const windSource = this.ctx.createBufferSource();
-      windSource.buffer = noiseBuffer;
-      windSource.loop = true;
-      this.windFilter = this.ctx.createBiquadFilter();
-      this.windFilter.type = 'bandpass';
-      this.windFilter.frequency.value = 420;
-      this.windFilter.Q.value = 1.15;
-      this.windGain = this.ctx.createGain();
-      this.windGain.gain.value = 0;
-      windSource.connect(this.windFilter);
-      this.windFilter.connect(this.windGain);
-      this.windGain.connect(this.masterGain);
-      windSource.start();
+      // Exhaust pipe resonant peak (adds mechanical throatiness instead of buzz!)
+      const bodyFilter = ctx.createBiquadFilter();
+      bodyFilter.type = 'peaking';
+      bodyFilter.frequency.value = 185;
+      bodyFilter.Q.value = 1.6;
+      bodyFilter.gain.value = 6.5;
 
-      // Ambient monsoon rain hiss
-      const rainSource = this.ctx.createBufferSource();
-      rainSource.buffer = noiseBuffer;
-      rainSource.loop = true;
-      const rainFilter = this.ctx.createBiquadFilter();
-      rainFilter.type = 'highpass';
-      rainFilter.frequency.value = 1800;
-      this.rainGain = this.ctx.createGain();
-      this.rainGain.gain.value = 0;
-      rainSource.connect(rainFilter);
-      rainFilter.connect(this.rainGain);
-      this.rainGain.connect(this.masterGain);
-      rainSource.start();
+      const engFilter = ctx.createBiquadFilter();
+      engFilter.type = 'lowpass';
+      engFilter.frequency.value = 420;
+      engFilter.Q.value = 1.1;
 
-      // Wet tire water-splash / rooster-tail hiss modulated by speed in rain
-      const splashSource = this.ctx.createBufferSource();
-      splashSource.buffer = noiseBuffer;
-      splashSource.loop = true;
-      this.splashFilter = this.ctx.createBiquadFilter();
-      this.splashFilter.type = 'bandpass';
-      this.splashFilter.frequency.value = 1050;
-      this.splashFilter.Q.value = 0.72;
-      this.splashGain = this.ctx.createGain();
-      this.splashGain.gain.value = 0;
-      splashSource.connect(this.splashFilter);
-      this.splashFilter.connect(this.splashGain);
-      this.splashGain.connect(this.masterGain);
-      splashSource.start();
+      const engGain = ctx.createGain();
+      engGain.gain.value = 0.0001;
+
+      osc1.connect(osc1G);
+      osc2.connect(osc2G);
+      subOsc.connect(subG);
+      osc1G.connect(shaper);
+      osc2G.connect(shaper);
+      subG.connect(shaper);
+      shaper.connect(bodyFilter);
+      bodyFilter.connect(engFilter);
+      engFilter.connect(engGain);
+      engGain.connect(master);
+
+      osc1.start();
+      osc2.start();
+      subOsc.start();
+      this.engineOsc1 = osc1;
+      this.engineOsc2 = osc2;
+      this.engineSubOsc = subOsc;
+      this.engineBodyFilter = bodyFilter;
+      this.engineFilter = engFilter;
+      this.engineGain = engGain;
+
+      // Mechanical combustion & intake air rumble layer (colored noise modulated by RPM!)
+      const rumbleSrc = ctx.createBufferSource();
+      rumbleSrc.buffer = this.coloredNoiseBuffer;
+      rumbleSrc.loop = true;
+      const rumbleF = ctx.createBiquadFilter();
+      rumbleF.type = 'bandpass';
+      rumbleF.frequency.value = 190;
+      rumbleF.Q.value = 1.3;
+      const rumbleG = ctx.createGain();
+      rumbleG.gain.value = 0.0001;
+      rumbleSrc.connect(rumbleF);
+      rumbleF.connect(rumbleG);
+      rumbleG.connect(master);
+      rumbleSrc.start();
+      this.rumbleFilter = rumbleF;
+      this.rumbleGain = rumbleG;
+
+      // Realistic Tire-on-Asphalt rolling hum (scales naturally with road speed!)
+      const tireSrc = ctx.createBufferSource();
+      tireSrc.buffer = this.coloredNoiseBuffer;
+      tireSrc.loop = true;
+      const tireF = ctx.createBiquadFilter();
+      tireF.type = 'bandpass';
+      tireF.frequency.value = 260;
+      tireF.Q.value = 0.75;
+      const tireG = ctx.createGain();
+      tireG.gain.value = 0.0001;
+      tireSrc.connect(tireF);
+      tireF.connect(tireG);
+      tireG.connect(master);
+      tireSrc.start();
+      this.tireFilter = tireF;
+      this.tireGain = tireG;
+
+      // Jet / Turboprop broadband afterburner + compressor spool whine
+      const jetSrc = ctx.createBufferSource();
+      jetSrc.buffer = this.coloredNoiseBuffer;
+      jetSrc.loop = true;
+      const jetF = ctx.createBiquadFilter();
+      jetF.type = 'bandpass';
+      jetF.frequency.value = 520;
+      jetF.Q.value = 0.6;
+      const jetG = ctx.createGain();
+      jetG.gain.value = 0.0001;
+      jetSrc.connect(jetF);
+      jetF.connect(jetG);
+      jetG.connect(master);
+      jetSrc.start();
+      this.jetFilter = jetF;
+      this.jetGain = jetG;
+
+      const turbOsc = ctx.createOscillator();
+      turbOsc.type = 'sine';
+      turbOsc.frequency.value = 920;
+      const turbG = ctx.createGain();
+      turbG.gain.value = 0.0001;
+      turbOsc.connect(turbG);
+      turbG.connect(master);
+      turbOsc.start();
+      this.turbineOsc = turbOsc;
+      this.turbineGain = turbG;
+
+      // Helicopter main rotor thump (lowpass noise AM-modulated at ~10–14 Hz blade pass rate)
+      const rotorSrc = ctx.createBufferSource();
+      rotorSrc.buffer = this.coloredNoiseBuffer;
+      rotorSrc.loop = true;
+      const rotorF = ctx.createBiquadFilter();
+      rotorF.type = 'lowpass';
+      rotorF.frequency.value = 220;
+      rotorF.Q.value = 1.6;
+      const rotorModGain = ctx.createGain();
+      rotorModGain.gain.value = 0.65;
+      const rotorLfo = ctx.createOscillator();
+      rotorLfo.type = 'sine';
+      rotorLfo.frequency.value = 11.5;
+      const rotorLfoG = ctx.createGain();
+      rotorLfoG.gain.value = 0.45;
+      rotorLfo.connect(rotorLfoG);
+      rotorLfoG.connect(rotorModGain.gain);
+      const rotorMasterG = ctx.createGain();
+      rotorMasterG.gain.value = 0.0001;
+      rotorSrc.connect(rotorF);
+      rotorF.connect(rotorModGain);
+      rotorModGain.connect(rotorMasterG);
+      rotorMasterG.connect(master);
+      rotorSrc.start();
+      rotorLfo.start();
+      this.rotorFilter = rotorF;
+      this.rotorGain = rotorMasterG;
+      this.rotorLfo = rotorLfo;
+      this.rotorLfoGain = rotorLfoG;
+
+      // Mountain wind airflow noise
+      const windSrc = ctx.createBufferSource();
+      windSrc.buffer = this.coloredNoiseBuffer;
+      windSrc.loop = true;
+      const windF = ctx.createBiquadFilter();
+      windF.type = 'bandpass';
+      windF.frequency.value = 420;
+      windF.Q.value = 0.7;
+      const windG = ctx.createGain();
+      windG.gain.value = 0.0001;
+      windSrc.connect(windF);
+      windF.connect(windG);
+      windG.connect(master);
+      windSrc.start();
+      this.windFilter = windF;
+      this.windGain = windG;
+
+      // Monsoon rain hiss
+      const rainSrc = ctx.createBufferSource();
+      rainSrc.buffer = whiteBuf;
+      rainSrc.loop = true;
+      const rainF = ctx.createBiquadFilter();
+      rainF.type = 'bandpass';
+      rainF.frequency.value = 2600;
+      rainF.Q.value = 0.55;
+      const rainG = ctx.createGain();
+      rainG.gain.value = 0.0001;
+      rainSrc.connect(rainF);
+      rainF.connect(rainG);
+      rainG.connect(master);
+      rainSrc.start();
+      this.rainGain = rainG;
+
+      // Wet road tire spray roar
+      const splashSrc = ctx.createBufferSource();
+      splashSrc.buffer = whiteBuf;
+      splashSrc.loop = true;
+      const splashF = ctx.createBiquadFilter();
+      splashF.type = 'bandpass';
+      splashF.frequency.value = 1450;
+      splashF.Q.value = 0.85;
+      const splashG = ctx.createGain();
+      splashG.gain.value = 0.0001;
+      splashSrc.connect(splashF);
+      splashF.connect(splashG);
+      splashG.connect(master);
+      splashSrc.start();
+      this.splashFilter = splashF;
+      this.splashGain = splashG;
 
       // Tire drift / hard braking screech
-      const screechSource = this.ctx.createBufferSource();
-      screechSource.buffer = noiseBuffer;
-      screechSource.loop = true;
-      this.screechFilter = this.ctx.createBiquadFilter();
-      this.screechFilter.type = 'bandpass';
-      this.screechFilter.frequency.value = 1520;
-      this.screechFilter.Q.value = 7.5;
-      this.screechGain = this.ctx.createGain();
-      this.screechGain.gain.value = 0;
-      screechSource.connect(this.screechFilter);
-      this.screechFilter.connect(this.screechGain);
-      this.screechGain.connect(this.masterGain);
-      screechSource.start();
+      const screechSrc = ctx.createBufferSource();
+      screechSrc.buffer = whiteBuf;
+      screechSrc.loop = true;
+      const screechF = ctx.createBiquadFilter();
+      screechF.type = 'bandpass';
+      screechF.frequency.value = 1750;
+      screechF.Q.value = 8.5;
+      const screechG = ctx.createGain();
+      screechG.gain.value = 0.0001;
+      screechSrc.connect(screechF);
+      screechF.connect(screechG);
+      screechG.connect(master);
+      screechSrc.start();
+      this.screechFilter = screechF;
+      this.screechGain = screechG;
 
-      // Nitro whoosh
-      const nitroSource = this.ctx.createBufferSource();
-      nitroSource.buffer = noiseBuffer;
-      nitroSource.loop = true;
-      const nitroFilter = this.ctx.createBiquadFilter();
-      nitroFilter.type = 'bandpass';
-      nitroFilter.frequency.value = 980;
-      nitroFilter.Q.value = 1.6;
-      this.nitroGain = this.ctx.createGain();
-      this.nitroGain.gain.value = 0;
-      nitroSource.connect(nitroFilter);
-      nitroFilter.connect(this.nitroGain);
-      this.nitroGain.connect(this.masterGain);
-      nitroSource.start();
+      // Nitro jet wash
+      const nitroSrc = ctx.createBufferSource();
+      nitroSrc.buffer = this.coloredNoiseBuffer;
+      nitroSrc.loop = true;
+      const nitroF = ctx.createBiquadFilter();
+      nitroF.type = 'bandpass';
+      nitroF.frequency.value = 880;
+      nitroF.Q.value = 0.9;
+      const nitroG = ctx.createGain();
+      nitroG.gain.value = 0.0001;
+      nitroSrc.connect(nitroF);
+      nitroF.connect(nitroG);
+      nitroG.connect(master);
+      nitroSrc.start();
+      this.nitroGain = nitroG;
 
-      // Procedural Nepal Police patrol siren (two-tone wail when Wanted Level >= 1)
-      this.sirenOsc = this.ctx.createOscillator();
-      this.sirenOsc.type = 'triangle';
-      this.sirenOsc.frequency.value = 660;
-      this.sirenGain = this.ctx.createGain();
-      this.sirenGain.gain.value = 0;
-      this.sirenOsc.connect(this.sirenGain);
-      this.sirenGain.connect(this.masterGain);
-      this.sirenOsc.start();
+      // Nepal Traffic Police cruiser siren
+      const sirenOsc = ctx.createOscillator();
+      sirenOsc.type = 'triangle';
+      sirenOsc.frequency.value = 680;
+      const sirenLp = ctx.createBiquadFilter();
+      sirenLp.type = 'lowpass';
+      sirenLp.frequency.value = 1800;
+      const sirenG = ctx.createGain();
+      sirenG.gain.value = 0.0001;
+      sirenOsc.connect(sirenLp);
+      sirenLp.connect(sirenG);
+      sirenG.connect(master);
+      sirenOsc.start();
+      this.sirenOsc = sirenOsc;
+      this.sirenGain = sirenG;
+
+      // Dedicated Nepali Folk Music Radio bus (dry + warm Himalayan valley reverb send!)
+      const mGain = ctx.createGain();
+      mGain.gain.value = 0.36;
+      const mDry = ctx.createGain();
+      mDry.gain.value = 0.78;
+      mGain.connect(mDry);
+      mDry.connect(master);
+      mGain.connect(revSend);
+      this.musicGain = mGain;
+      this.musicDryGain = mDry;
 
       this.initialized = true;
       if (this.musicTrack !== 'off') {
         this.startMusicLoop();
       }
     } catch {
-      // Ignore Web Audio errors on restricted devices
+      // Web Audio unavailable
+    }
+  }
+
+  private stopTtsPlayback() {
+    this.ttsGeneration++;
+    if (this.ttsAudioEl) {
+      try {
+        this.ttsAudioEl.pause();
+        this.ttsAudioEl.currentTime = 0;
+      } catch {
+        // Ignore media reset errors
+      }
+      this.ttsAudioEl = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
     }
   }
 
   public setMuted(muted: boolean) {
     this.muted = muted;
-    if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.48, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.42, this.ctx.currentTime, 0.05);
+    }
+    if (muted) {
+      this.stopTtsPlayback();
     }
   }
 
@@ -288,16 +550,16 @@ export class RallyAudio {
     this.voiceEnabled = enabled;
     if (!enabled) this.voiceLang = 'off';
     else if (this.voiceLang === 'off') this.voiceLang = 'both';
-    if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (!enabled) {
+      this.stopTtsPlayback();
     }
   }
 
   public setVoiceLang(lang: 'en' | 'ne' | 'both' | 'off') {
     this.voiceLang = lang;
     this.voiceEnabled = lang !== 'off';
-    if (lang === 'off' && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+    if (lang === 'off') {
+      this.stopTtsPlayback();
     }
   }
 
@@ -306,124 +568,205 @@ export class RallyAudio {
   }
 
   public isVoiceEnabled() {
-    return this.voiceEnabled && this.voiceLang !== 'off';
+    return this.voiceEnabled;
   }
 
-  private speakSingle(text: string, langPref: 'en' | 'ne', rate: number, cancelFirst: boolean) {
-    if (this.muted || !this.voiceEnabled || this.voiceLang === 'off' || typeof window === 'undefined') return;
-    if (!('speechSynthesis' in window)) return;
+  /** Fetch native Nepali / English speech audio from server Gemini TTS endpoint (cached as blob URLs) */
+  private async fetchNativeTtsUrl(text: string, lang: 'en-US' | 'ne-NP'): Promise<string | null> {
+    const clean = text.trim();
+    if (!clean) return null;
+    const cacheKey = `${lang}:${clean}`;
+    const cached = this.ttsUrlCache.get(cacheKey);
+    if (cached) return cached;
+
     try {
-      if (cancelFirst) window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.rate = langPref === 'ne' ? Math.max(0.9, rate * 0.94) : rate;
-      utter.pitch = 1.0;
-      utter.volume = 0.88;
-      utter.lang = langPref === 'ne' ? 'ne-NP' : 'en-IN';
-      const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        langPref === 'ne'
-          ? voices.find((v) => /^ne/i.test(v.lang)) ??
-            voices.find((v) => /^hi/i.test(v.lang)) ??
-            voices.find((v) => /en-IN/i.test(v.lang)) ??
-            voices.find((v) => /^en/i.test(v.lang))
-          : voices.find((v) => /en-IN|en-GB/i.test(v.lang)) ??
-            voices.find((v) => /^en/i.test(v.lang));
-      if (preferred) utter.voice = preferred;
-      window.speechSynthesis.speak(utter);
+      const resp = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, lang }),
+      });
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      if (!blob || blob.size < 256) return null;
+      const url = URL.createObjectURL(blob);
+      if (this.ttsUrlCache.size > 64) {
+        const oldestKey = this.ttsUrlCache.keys().next().value;
+        if (oldestKey) {
+          const oldUrl = this.ttsUrlCache.get(oldestKey);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          this.ttsUrlCache.delete(oldestKey);
+        }
+      }
+      this.ttsUrlCache.set(cacheKey, url);
+      return url;
     } catch {
-      // Ignore speech synthesis errors on restricted browsers
+      return null;
     }
   }
 
-  /** Spoken race commentary & Nepali co-driver callouts via Web Speech API (zero external MP3/404s) */
+  /** Play a single blob URL and wait until finished or cancelled */
+  private playAudioUrl(url: string, gen: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (this.muted || gen !== this.ttsGeneration) {
+        resolve(false);
+        return;
+      }
+      try {
+        const audio = new Audio(url);
+        audio.volume = 0.88;
+        this.ttsAudioEl = audio;
+        const finish = (ok: boolean) => {
+          if (this.ttsAudioEl === audio) this.ttsAudioEl = null;
+          resolve(ok);
+        };
+        audio.onended = () => finish(true);
+        audio.onerror = () => finish(false);
+        void audio.play().catch(() => finish(false));
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  /** Browser fallback ONLY if server Gemini TTS is temporarily unreachable */
+  private speakBrowserFallback(text: string, lang: 'en-US' | 'ne-NP', rate: number) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const synth = window.speechSynthesis;
+      const voices = synth.getVoices();
+      const u = new SpeechSynthesisUtterance(text);
+      if (lang === 'ne-NP') {
+        const neVoice =
+          voices.find((v) => v.lang.toLowerCase().startsWith('ne')) ??
+          voices.find((v) => v.lang.toLowerCase().startsWith('hi'));
+        if (neVoice) {
+          u.voice = neVoice;
+          u.lang = neVoice.lang;
+        } else {
+          u.lang = 'ne-NP';
+        }
+      } else {
+        const enVoice = voices.find((v) => v.lang.toLowerCase().startsWith('en'));
+        if (enVoice) u.voice = enVoice;
+        u.lang = 'en-US';
+      }
+      u.rate = rate;
+      u.pitch = 1.0;
+      u.volume = 0.82;
+      synth.speak(u);
+    } catch {
+      // Speech synthesis blocked
+    }
+  }
+
   public speak(text: string, minGapMs = 3400, rate = 1.04) {
+    if (this.voiceLang === 'ne') return;
     this.speakBilingual(text, '', minGapMs, rate);
   }
 
-  /** Bilingual Nepali + English voice commentary respecting player's selected voice language */
   public speakBilingual(enText: string, neText: string, minGapMs = 3400, rate = 1.04) {
-    if (this.muted || !this.voiceEnabled || this.voiceLang === 'off' || typeof window === 'undefined') return;
-    if (!('speechSynthesis' in window)) return;
+    if (this.muted || !this.voiceEnabled || this.voiceLang === 'off') return;
+    if (typeof window === 'undefined') return;
     const now = performance.now();
     if (now - this.lastVoiceTs < minGapMs) return;
     this.lastVoiceTs = now;
-    if (this.voiceLang === 'ne') {
-      this.speakSingle(neText || enText, 'ne', rate, true);
-    } else if (this.voiceLang === 'en') {
-      this.speakSingle(enText || neText, 'en', rate, true);
+
+    this.stopTtsPlayback();
+    const gen = this.ttsGeneration;
+
+    const items: Array<{ text: string; lang: 'en-US' | 'ne-NP'; useServerTts: boolean }> = [];
+    if (this.voiceLang === 'en') {
+      if (enText) items.push({ text: enText, lang: 'en-US', useServerTts: false });
+    } else if (this.voiceLang === 'ne') {
+      // Always use authentic native Nepali Gemini TTS for Nepali voice!
+      if (neText) items.push({ text: neText, lang: 'ne-NP', useServerTts: true });
+      else if (enText) items.push({ text: enText, lang: 'en-US', useServerTts: false });
     } else {
-      // 'both': speak Nepali naturally followed immediately by English
-      if (neText) {
-        this.speakSingle(neText, 'ne', rate, true);
-        if (enText) this.speakSingle(enText, 'en', rate, false);
-      } else {
-        this.speakSingle(enText, 'en', rate, true);
-      }
+      // Bilingual: authentic native Nepali Gemini TTS first, followed by crisp English!
+      if (neText) items.push({ text: neText, lang: 'ne-NP', useServerTts: true });
+      if (enText) items.push({ text: enText, lang: 'en-US', useServerTts: false });
     }
+
+    if (items.length === 0) return;
+
+    void (async () => {
+      for (const item of items) {
+        if (this.muted || gen !== this.ttsGeneration) return;
+        if (item.useServerTts) {
+          const url = await this.fetchNativeTtsUrl(item.text, item.lang);
+          if (this.muted || gen !== this.ttsGeneration) return;
+          if (url) {
+            const played = await this.playAudioUrl(url, gen);
+            if (played) continue;
+          }
+          // Fallback only if server TTS failed
+          if (gen === this.ttsGeneration && !this.muted) {
+            this.speakBrowserFallback(item.text, item.lang, rate * 0.94);
+          }
+        } else {
+          // English: crisp low-latency native voice (user praised English voice as already great!)
+          this.speakBrowserFallback(item.text, 'en-US', rate);
+        }
+      }
+    })();
   }
 
-  /** Two-tone oscillating Nepal Police cruiser siren when chasing wanted player */
   public updateSiren(active: boolean, timeSec: number) {
     if (!this.initialized || !this.ctx || !this.sirenOsc || !this.sirenGain) return;
-    const t = this.ctx.currentTime;
+    const now = this.ctx.currentTime;
     if (!active || this.muted) {
-      this.sirenGain.gain.setTargetAtTime(0, t, 0.12);
+      this.sirenGain.gain.setTargetAtTime(0.0001, now, 0.08);
       return;
     }
-    const wail = Math.sin(timeSec * 5.2) * 0.5 + 0.5;
-    this.sirenOsc.frequency.setTargetAtTime(590 + wail * 390, t, 0.05);
-    this.sirenGain.gain.setTargetAtTime(0.065, t, 0.08);
+    const wail = 640 + Math.sin(timeSec * 5.8) * 260;
+    this.sirenOsc.frequency.setTargetAtTime(wail, now, 0.03);
+    this.sirenGain.gain.setTargetAtTime(0.11, now, 0.06);
   }
 
-  /** Sharp Nepal Traffic Police whistle burst on red-light or speed infractions */
   public playWhistle() {
-    this.unlock();
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
+    const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const lfo = this.ctx.createOscillator();
     const lfoGain = this.ctx.createGain();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(2620, t);
-    lfo.type = 'sine';
+    osc.frequency.setValueAtTime(2850, now);
+    osc.frequency.linearRampToValueAtTime(3020, now + 0.16);
     lfo.frequency.value = 34;
-    lfoGain.gain.value = 140;
+    lfoGain.gain.value = 105;
     lfo.connect(lfoGain);
     lfoGain.connect(osc.frequency);
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.14, t + 0.03);
-    gain.gain.setValueAtTime(0.12, t + 0.34);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.44);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.13, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
     osc.connect(gain);
     gain.connect(this.masterGain);
-    osc.start(t);
-    lfo.start(t);
-    osc.stop(t + 0.46);
-    lfo.stop(t + 0.46);
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.38);
+    lfo.stop(now + 0.38);
   }
 
-  /** Subtle crowd cheer & mountain whistle sting when passing spectators or landmarks */
   public playCrowdCheer() {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted || !this.noiseBuffer) return;
-    const t = this.ctx.currentTime;
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
+    src.buffer = this.coloredNoiseBuffer;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(920, t);
-    bp.frequency.linearRampToValueAtTime(1450, t + 0.45);
-    bp.frequency.linearRampToValueAtTime(840, t + 1.05);
-    bp.Q.value = 1.2;
+    bp.frequency.setValueAtTime(920, now);
+    bp.frequency.exponentialRampToValueAtTime(1450, now + 0.4);
+    bp.Q.value = 1.6;
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.11, t + 0.22);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.14, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
     src.connect(bp);
     bp.connect(gain);
     gain.connect(this.masterGain);
-    src.start(t);
-    src.stop(t + 1.2);
+    src.start(now);
+    src.stop(now + 0.95);
   }
 
   public isMuted() {
@@ -439,524 +782,541 @@ export class RallyAudio {
     screechLevel = 0,
     rainLevel = 0,
     splashLevel = 0,
-    altitudeM = 1400,
-    timeScale = 1,
+    elevationM = 1400,
+    timeScale = 1.0,
     vehicleClass: VehicleClass = 'bike',
-    isElectric = false
+    isElectric = false,
+    isBicycle = false
   ) {
     if (
       !this.initialized ||
       !this.ctx ||
-      !this.engineGain ||
       !this.engineOsc1 ||
       !this.engineOsc2 ||
       !this.engineSubOsc ||
       !this.engineFilter ||
-      !this.jetFilter ||
-      !this.jetGain ||
-      !this.turbineOsc ||
-      !this.turbineGain ||
-      !this.rotorFilter ||
-      !this.rotorGain ||
-      !this.rotorLfo ||
-      !this.windGain ||
+      !this.engineBodyFilter ||
+      !this.engineGain ||
+      !this.rumbleFilter ||
+      !this.rumbleGain ||
+      !this.tireFilter ||
+      !this.tireGain ||
       !this.windFilter ||
-      !this.nitroGain ||
-      !this.screechGain ||
-      !this.rainGain ||
-      !this.splashGain ||
-      !this.splashFilter
+      !this.windGain ||
+      !this.nitroGain
     ) {
       return;
     }
-    const t = this.ctx.currentTime;
-    const altWindBoost = Math.min(0.45, Math.max(0, (altitudeM - 1200) / 4500));
-    const gustWave = 0.72 + Math.sin(t * 0.68) * 0.22 + Math.sin(t * 1.77) * 0.14;
 
-    if (!active) {
-      this.engineGain.gain.setTargetAtTime(0, t, 0.12);
-      this.jetGain.gain.setTargetAtTime(0, t, 0.12);
-      this.turbineGain.gain.setTargetAtTime(0, t, 0.12);
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.12);
-      this.windGain.gain.setTargetAtTime(Math.min(0.08, (windKmh / 60 + altWindBoost) * 0.05 * gustWave), t, 0.25);
-      this.nitroGain.gain.setTargetAtTime(0, t, 0.08);
-      this.screechGain.gain.setTargetAtTime(0, t, 0.05);
-      this.splashGain.gain.setTargetAtTime(0, t, 0.08);
-      this.rainGain.gain.setTargetAtTime(rainLevel * 0.065, t, 0.25);
+    const now = this.ctx.currentTime;
+    const clamped = Math.max(0, Math.min(1, speedRatio));
+    const clampedScale = Math.max(0.32, Math.min(1.15, timeScale));
+
+    // Swap physical combustion PeriodicWave when switching vehicle classes!
+    if (vehicleClass !== this.lastVehicleClass && this.engineWaves) {
+      this.lastVehicleClass = vehicleClass;
+      if (isElectric) {
+        this.engineOsc1.type = 'sine';
+        this.engineOsc2.type = 'triangle';
+      } else if (vehicleClass === 'car' || vehicleClass === 'suv') {
+        this.engineOsc1.setPeriodicWave(this.engineWaves.car);
+        this.engineOsc2.setPeriodicWave(this.engineWaves.car);
+      } else if (vehicleClass === 'truck' || vehicleClass === 'bus') {
+        this.engineOsc1.setPeriodicWave(this.engineWaves.heavy);
+        this.engineOsc2.setPeriodicWave(this.engineWaves.heavy);
+      } else {
+        this.engineOsc1.setPeriodicWave(this.engineWaves.bike);
+        this.engineOsc2.setPeriodicWave(this.engineWaves.bike);
+      }
+    }
+
+    // Authentic gear-shift exhaust backfire burble (filtered combustion noise pop, NOT a raw synth beep!)
+    const isGround = vehicleClass !== 'plane' && vehicleClass !== 'jet' && vehicleClass !== 'heli';
+    if (active && isGround && !isElectric && !isBicycle && gear !== this.lastGear) {
+      if (gear > this.lastGear && clamped > 0.16) {
+        this.playExhaustPop(vehicleClass);
+      }
       this.lastGear = gear;
-      return;
     }
 
-    const isAir = vehicleClass === 'plane' || vehicleClass === 'heli' || vehicleClass === 'jet';
-    if (!isAir && !isElectric && gear !== this.lastGear && speedRatio > 0.1 && vehicleClass === this.lastVehicleClass) {
-      this.playExhaustPop(gear > this.lastGear);
-    }
-    this.lastGear = gear;
-    this.lastVehicleClass = vehicleClass;
+    // Smooth within-gear RPM curve (drops naturally on upshift then climbs!)
+    const gearMin = (gear - 1) / 6;
+    const gearMax = gear / 6;
+    const inGearFrac = Math.max(0, Math.min(1, (clamped - gearMin * 0.72) / Math.max(0.14, gearMax - gearMin * 0.72)));
+    const rpmNorm = Math.min(1, 0.14 + inGearFrac * 0.74 + clamped * 0.18 + (boosting ? 0.12 : 0));
 
-    const pitchScale = Math.max(0.38, Math.min(1.25, timeScale));
-    const gearPitch = 1 + (gear - 1) * 0.14;
+    if (vehicleClass === 'plane' || vehicleClass === 'jet') {
+      // Twin-engine jet / Himalayan STOL turboprop
+      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      this.rumbleGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      this.tireGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.08);
 
-    if (vehicleClass === 'jet') {
-      // Roaring F-16 Turbojet: powerful swept bandpass roar + supersonic turbine whine + sub rumble
-      this.engineOsc1.type = 'triangle';
-      this.engineOsc2.type = 'sine';
-      this.engineSubOsc.type = 'triangle';
-      this.engineOsc1.frequency.setTargetAtTime((82 + speedRatio * 105) * pitchScale, t, 0.06);
-      this.engineOsc2.frequency.setTargetAtTime((164 + speedRatio * 210) * pitchScale, t, 0.06);
-      this.engineOsc3FreqSafe((42 + speedRatio * 48) * pitchScale, t);
-      this.engineFilter.frequency.setTargetAtTime((220 + speedRatio * 480 + (boosting ? 340 : 0)) * pitchScale, t, 0.08);
-      this.engineGain.gain.setTargetAtTime(0.055 + speedRatio * 0.055, t, 0.08);
-
-      this.jetFilter.frequency.setTargetAtTime((480 + speedRatio * 960 + (boosting ? 680 : 0)) * pitchScale, t, 0.07);
-      this.jetFilter.Q.setTargetAtTime(boosting ? 0.55 : 0.72, t, 0.08);
-      this.jetGain.gain.setTargetAtTime(0.16 + speedRatio * 0.16 + (boosting ? 0.14 : 0), t, 0.08);
-
-      this.turbineOsc.frequency.setTargetAtTime((1050 + speedRatio * 1350 + (boosting ? 520 : 0)) * pitchScale, t, 0.06);
-      this.turbineGain.gain.setTargetAtTime(0.04 + speedRatio * 0.055, t, 0.07);
-
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.1);
+      if (this.jetFilter && this.jetGain && this.turbineOsc && this.turbineGain) {
+        const thrust = active ? 0.24 + clamped * 0.76 + (boosting ? 0.26 : 0) : 0.06;
+        this.jetFilter.frequency.setTargetAtTime((280 + clamped * 820 + (boosting ? 340 : 0)) * clampedScale, now, 0.08);
+        this.jetGain.gain.setTargetAtTime(active ? 0.1 + thrust * 0.2 : 0.0001, now, 0.09);
+        this.turbineOsc.frequency.setTargetAtTime((520 + clamped * 860 + (boosting ? 260 : 0)) * clampedScale, now, 0.07);
+        this.turbineGain.gain.setTargetAtTime(active ? 0.012 + clamped * 0.032 : 0.0001, now, 0.09);
+      }
     } else if (vehicleClass === 'heli') {
-      // Authentic Alpine Helicopter: deep rhythmic main-rotor blade slap + turbine shaft whine
-      this.engineGain.gain.setTargetAtTime(0.025 + speedRatio * 0.02, t, 0.09);
-      this.engineOsc1.type = 'triangle';
-      this.engineOsc1.frequency.setTargetAtTime((44 + speedRatio * 18) * pitchScale, t, 0.08);
-      this.engineOsc3FreqSafe(28 * pitchScale, t);
+      // Deep Himalayan Rescue Helicopter rotor chop + turboshaft whine
+      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      this.rumbleGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      this.tireGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      if (this.jetGain) this.jetGain.gain.setTargetAtTime(0.0001, now, 0.08);
 
-      this.rotorLfo.frequency.setTargetAtTime((9.5 + speedRatio * 7.2 + (boosting ? 2.5 : 0)) * pitchScale, t, 0.08);
-      this.rotorFilter.frequency.setTargetAtTime((140 + speedRatio * 160 + (boosting ? 90 : 0)) * pitchScale, t, 0.08);
-      this.rotorGain.gain.setTargetAtTime(0.28 + speedRatio * 0.18, t, 0.08);
+      if (this.rotorFilter && this.rotorGain && this.rotorLfo && this.turbineOsc && this.turbineGain) {
+        const bladeHz = (9.5 + clamped * 5.2 + (boosting ? 2.2 : 0)) * clampedScale;
+        this.rotorLfo.frequency.setTargetAtTime(bladeHz, now, 0.06);
+        this.rotorFilter.frequency.setTargetAtTime(150 + clamped * 120, now, 0.08);
+        this.rotorGain.gain.setTargetAtTime(active ? 0.24 + clamped * 0.14 : 0.0001, now, 0.08);
+        this.turbineOsc.frequency.setTargetAtTime((680 + clamped * 380) * clampedScale, now, 0.08);
+        this.turbineGain.gain.setTargetAtTime(active ? 0.018 : 0.0001, now, 0.08);
+      }
+    } else if (isBicycle) {
+      // Silent eco Himalayan Mountain Bicycle — zero engine sound, only soft tire roll & wind!
+      this.engineGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      this.rumbleGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      if (this.jetGain) this.jetGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      if (this.turbineGain) this.turbineGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.06);
 
-      this.turbineOsc.frequency.setTargetAtTime((760 + speedRatio * 480) * pitchScale, t, 0.09);
-      this.turbineGain.gain.setTargetAtTime(0.032 + speedRatio * 0.035, t, 0.09);
-
-      this.jetFilter.frequency.setTargetAtTime((320 + speedRatio * 280) * pitchScale, t, 0.1);
-      this.jetGain.gain.setTargetAtTime(0.04 + speedRatio * 0.06, t, 0.09);
-    } else if (vehicleClass === 'plane') {
-      // Twin Otter Turboprop: smooth prop beat pulse + warm dual-turbine hum + rushing airflow
-      this.engineOsc1.type = 'sawtooth';
-      this.engineOsc2.type = 'triangle';
-      const propFreq = (68 + speedRatio * 76) * (boosting ? 1.1 : 1) * pitchScale;
-      this.engineOsc1.frequency.setTargetAtTime(propFreq, t, 0.06);
-      this.engineOsc2.frequency.setTargetAtTime(propFreq * 1.498, t, 0.06);
-      this.engineOsc3FreqSafe(propFreq * 0.5, t);
-      this.engineFilter.frequency.setTargetAtTime((240 + speedRatio * 440) * pitchScale, t, 0.08);
-      this.engineGain.gain.setTargetAtTime(0.085 + speedRatio * 0.06, t, 0.08);
-
-      this.rotorLfo.frequency.setTargetAtTime((18 + speedRatio * 14) * pitchScale, t, 0.08);
-      this.rotorFilter.frequency.setTargetAtTime((260 + speedRatio * 240) * pitchScale, t, 0.08);
-      this.rotorGain.gain.setTargetAtTime(0.16 + speedRatio * 0.1, t, 0.08);
-
-      this.jetFilter.frequency.setTargetAtTime((380 + speedRatio * 540) * pitchScale, t, 0.09);
-      this.jetGain.gain.setTargetAtTime(0.06 + speedRatio * 0.1, t, 0.08);
-
-      this.turbineOsc.frequency.setTargetAtTime((620 + speedRatio * 480) * pitchScale, t, 0.08);
-      this.turbineGain.gain.setTargetAtTime(0.025 + speedRatio * 0.028, t, 0.09);
-    } else if (isElectric) {
-      // Quiet futuristic Sajha EV electric motor whine + smooth low hum
-      this.engineOsc1.type = 'sine';
-      this.engineOsc2.type = 'triangle';
-      this.engineOsc1.frequency.setTargetAtTime((110 + speedRatio * 260) * pitchScale, t, 0.05);
-      this.engineOsc2.frequency.setTargetAtTime((220 + speedRatio * 540) * pitchScale, t, 0.05);
-      this.engineOsc3FreqSafe((55 + speedRatio * 40) * pitchScale, t);
-      this.engineFilter.frequency.setTargetAtTime((480 + speedRatio * 1400) * pitchScale, t, 0.06);
-      this.engineGain.gain.setTargetAtTime(0.032 + speedRatio * 0.048, t, 0.07);
-      this.jetGain.gain.setTargetAtTime(0, t, 0.1);
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.1);
-      this.turbineOsc.frequency.setTargetAtTime((420 + speedRatio * 1080) * pitchScale, t, 0.06);
-      this.turbineGain.gain.setTargetAtTime(0.015 + speedRatio * 0.038, t, 0.08);
-    } else if (vehicleClass === 'truck' || vehicleClass === 'bus' || vehicleClass === 'suv') {
-      // Deep low-RPM diesel growl + subtle turbo whistle
-      this.engineOsc1.type = 'sawtooth';
-      this.engineOsc2.type = 'triangle';
-      this.engineSubOsc.type = 'triangle';
-      const dieselMult = vehicleClass === 'bus' ? 0.56 : vehicleClass === 'truck' ? 0.62 : 0.72;
-      const baseFreq =
-        (34 + speedRatio * 68 * (0.72 + gearPitch * 0.2)) *
-        dieselMult *
-        (boosting ? 1.12 : 1) *
-        pitchScale;
-      this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.055);
-      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.5, t, 0.055);
-      this.engineOsc3FreqSafe(baseFreq * 0.5, t);
-      this.engineFilter.frequency.setTargetAtTime(
-        (170 + speedRatio * 540 + (boosting ? 260 : 0)) * (0.65 + pitchScale * 0.35),
-        t,
-        0.06
-      );
-      this.engineGain.gain.setTargetAtTime(0.12 + speedRatio * 0.11, t, 0.06);
-      this.turbineOsc.frequency.setTargetAtTime((920 + speedRatio * 1120) * pitchScale, t, 0.08);
-      this.turbineGain.gain.setTargetAtTime(speedRatio > 0.25 ? (speedRatio - 0.25) * 0.025 : 0, t, 0.09);
-      this.jetGain.gain.setTargetAtTime(0, t, 0.1);
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.1);
-    } else if (vehicleClass === 'car') {
-      // Throaty V8/V10 Supercar & Rally Coupe harmonic exhaust
-      this.engineOsc1.type = 'sawtooth';
-      this.engineOsc2.type = 'sawtooth';
-      this.engineSubOsc.type = 'triangle';
-      const baseFreq =
-        (48 + speedRatio * 118 * (0.7 + gearPitch * 0.22)) *
-        (boosting ? 1.15 : 1) *
-        pitchScale;
-      this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.04);
-      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 1.25, t, 0.04); // V-angle harmonic growl
-      this.engineOsc3FreqSafe(baseFreq * 0.5, t);
-      this.engineFilter.frequency.setTargetAtTime(
-        (280 + speedRatio * 1380 + (boosting ? 620 : 0)) * (0.55 + pitchScale * 0.45),
-        t,
-        0.05
-      );
-      this.engineGain.gain.setTargetAtTime(0.095 + speedRatio * 0.115, t, 0.05);
-      this.turbineGain.gain.setTargetAtTime(boosting ? 0.032 : 0, t, 0.08);
-      this.turbineOsc.frequency.setTargetAtTime((1200 + speedRatio * 900) * pitchScale, t, 0.07);
-      this.jetGain.gain.setTargetAtTime(0, t, 0.1);
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.1);
+      const tireVol = active && clamped > 0.02 ? Math.min(0.09, clamped * 0.085) : 0.0001;
+      this.tireFilter.frequency.setTargetAtTime((320 + clamped * 540) * clampedScale, now, 0.07);
+      this.tireGain.gain.setTargetAtTime(tireVol, now, 0.08);
     } else {
-      // Crisp high-revving 4-stroke motorcycle twin/inline-4
-      this.engineOsc1.type = 'sawtooth';
-      this.engineOsc2.type = 'triangle';
-      this.engineSubOsc.type = 'triangle';
-      const baseFreq =
-        (58 + speedRatio * 168 * (0.72 + gearPitch * 0.26)) *
-        (boosting ? 1.18 : 1) *
-        pitchScale;
-      this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.03);
-      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.0, t, 0.03);
-      this.engineOsc3FreqSafe(baseFreq * 0.5, t);
-      this.engineFilter.frequency.setTargetAtTime(
-        (300 + speedRatio * 1500 + (boosting ? 560 : 0)) * (0.55 + pitchScale * 0.45),
-        t,
-        0.045
-      );
-      this.engineGain.gain.setTargetAtTime(0.08 + speedRatio * 0.11, t, 0.05);
-      this.jetGain.gain.setTargetAtTime(0, t, 0.1);
-      this.rotorGain.gain.setTargetAtTime(0, t, 0.1);
-      this.turbineGain.gain.setTargetAtTime(0, t, 0.1);
+      // Ground vehicles: Bike / Car / SUV / Truck / Bus / EV Tempo
+      if (this.jetGain) this.jetGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      if (this.turbineGain) this.turbineGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.08);
+
+      let baseFreq = 52 + rpmNorm * 112;
+      let harmRatio = 1.5;
+      let filterHz = 210 + rpmNorm * 720 + (boosting ? 280 : 0);
+      let bodyHz = 155 + rpmNorm * 95;
+      let targetVol = active ? 0.072 + rpmNorm * 0.085 + (boosting ? 0.032 : 0) : 0.0001;
+
+      if (isElectric) {
+        // Sajha EV Bus & Kathmandu Safa Tempo — gentle silky electric motor hum
+        baseFreq = 165 + clamped * 340;
+        harmRatio = 2.004;
+        filterHz = 620 + clamped * 920;
+        bodyHz = 360;
+        targetVol = active ? 0.028 + clamped * 0.048 : 0.0001;
+      } else if (vehicleClass === 'car' || vehicleClass === 'suv') {
+        // Deep warm sports/SUV exhaust purr
+        baseFreq = 44 + rpmNorm * 96;
+        harmRatio = 1.498;
+        filterHz = 185 + rpmNorm * 640 + (boosting ? 240 : 0);
+        bodyHz = 130 + rpmNorm * 75;
+        targetVol = active ? 0.08 + rpmNorm * 0.09 + (boosting ? 0.038 : 0) : 0.0001;
+      } else if (vehicleClass === 'truck' || vehicleClass === 'bus') {
+        // Heavy Tata / Nepali mountain diesel rig
+        baseFreq = 32 + rpmNorm * 52;
+        harmRatio = 1.333;
+        filterHz = 150 + rpmNorm * 410;
+        bodyHz = 92 + rpmNorm * 45;
+        targetVol = active ? 0.095 + rpmNorm * 0.085 : 0.0001;
+      }
+
+      const f1 = baseFreq * clampedScale;
+      this.engineOsc1.frequency.setTargetAtTime(f1, now, 0.045);
+      this.engineOsc2.frequency.setTargetAtTime(f1 * harmRatio, now, 0.045);
+      this.engineSubOsc.frequency.setTargetAtTime(Math.max(24, f1 * 0.5), now, 0.045);
+      this.engineBodyFilter.frequency.setTargetAtTime(bodyHz * clampedScale, now, 0.055);
+      this.engineFilter.frequency.setTargetAtTime(filterHz * clampedScale, now, 0.055);
+      this.engineGain.gain.setTargetAtTime(targetVol, now, 0.06);
+
+      // Mechanical combustion & exhaust roar (deep & warm, never synthetic!)
+      const rumbleVol = active && !isElectric ? 0.035 + rpmNorm * 0.075 + (boosting ? 0.04 : 0) : 0.0001;
+      this.rumbleFilter.frequency.setTargetAtTime((120 + rpmNorm * 290) * clampedScale, now, 0.055);
+      this.rumbleGain.gain.setTargetAtTime(rumbleVol, now, 0.06);
+
+      // Tire-on-asphalt rolling road hum
+      const tireVol = active && clamped > 0.03 ? Math.min(0.15, clamped * 0.14) : 0.0001;
+      this.tireFilter.frequency.setTargetAtTime((185 + clamped * 400) * clampedScale, now, 0.07);
+      this.tireGain.gain.setTargetAtTime(tireVol, now, 0.08);
     }
 
-    const windFactor = Math.min(1.25, (speedRatio * (isAir ? 1.05 : 0.72) + windKmh / 55 + altWindBoost) * gustWave);
-    this.windFilter.frequency.setTargetAtTime((240 + windFactor * 940) * pitchScale, t, 0.12);
-    this.windGain.gain.setTargetAtTime(Math.min(0.2, windFactor * 0.14), t, 0.12);
+    // Wind rush scales with altitude, vehicle speed & weather gusts
+    const altWindBoost = 1 + Math.max(0, (elevationM - 1500) / 4500) * 0.45;
+    const windVol = active
+      ? Math.min(0.24, (0.015 + clamped * 0.12 + (windKmh / 95) * 0.07) * altWindBoost)
+      : 0.0001;
+    this.windFilter.frequency.setTargetAtTime((300 + clamped * 920 + windKmh * 9) * clampedScale, now, 0.09);
+    this.windGain.gain.setTargetAtTime(windVol, now, 0.1);
 
-    this.rainGain.gain.setTargetAtTime(Math.min(0.12, rainLevel * 0.105), t, 0.22);
-    this.splashFilter.frequency.setTargetAtTime((750 + speedRatio * 950) * pitchScale, t, 0.06);
-    this.splashGain.gain.setTargetAtTime(isAir ? 0 : Math.min(0.16, splashLevel * 0.155), t, 0.06);
-    this.screechFilter?.frequency.setTargetAtTime(1520 * pitchScale, t, 0.04);
-    this.screechGain.gain.setTargetAtTime(isAir ? 0 : Math.min(0.11, screechLevel * 0.11), t, 0.04);
-    this.nitroGain.gain.setTargetAtTime(boosting ? (vehicleClass === 'jet' ? 0.3 : 0.2) : 0, t, 0.04);
+    this.nitroGain.gain.setTargetAtTime(active && boosting ? 0.16 : 0.0001, now, 0.07);
+
+    if (this.screechGain && this.screechFilter) {
+      const sVol = active && screechLevel > 0.05 ? Math.min(0.15, screechLevel * 0.15) : 0.0001;
+      this.screechFilter.frequency.setTargetAtTime(1550 + clamped * 520, now, 0.05);
+      this.screechGain.gain.setTargetAtTime(sVol, now, 0.05);
+    }
+    if (this.rainGain) {
+      const rVol = rainLevel > 0.05 ? Math.min(0.11, rainLevel * 0.1) : 0.0001;
+      this.rainGain.gain.setTargetAtTime(rVol, now, 0.25);
+    }
+    if (this.splashGain && this.splashFilter) {
+      const spVol = active && splashLevel > 0.05 ? Math.min(0.15, splashLevel * 0.14) : 0.0001;
+      this.splashFilter.frequency.setTargetAtTime(1150 + clamped * 820, now, 0.08);
+      this.splashGain.gain.setTargetAtTime(spVol, now, 0.08);
+    }
   }
 
-  private engineOsc3FreqSafe(freq: number, t: number) {
-    this.engineSubOsc?.frequency.setTargetAtTime(freq, t, 0.04);
+  /** Realistic mechanical exhaust burble / intake bark on upshift */
+  private playExhaustPop(vehicleClass: VehicleClass) {
+    if (!this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.coloredNoiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(vehicleClass === 'bike' ? 280 : vehicleClass === 'car' ? 210 : 140, now);
+    bp.frequency.exponentialRampToValueAtTime(85, now + 0.09);
+    bp.Q.value = 2.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.12);
   }
 
-  /** Twin-stage turbocharger turbine spool-up whine */
   public playTurboSpool() {
-    this.unlock();
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
+    const g = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(520, t);
-    osc.frequency.exponentialRampToValueAtTime(2480, t + 0.42);
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.09, t + 0.12);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.52);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.54);
+    osc.frequency.setValueAtTime(1350, now);
+    osc.frequency.exponentialRampToValueAtTime(3400, now + 0.42);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.065, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
 
-    if (this.noiseBuffer) {
-      const nSrc = this.ctx.createBufferSource();
-      nSrc.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(640, t);
-      bp.frequency.exponentialRampToValueAtTime(2900, t + 0.36);
-      bp.Q.value = 1.9;
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.001, t);
-      nGain.gain.linearRampToValueAtTime(0.16, t + 0.08);
-      nGain.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
-      nSrc.connect(bp);
-      bp.connect(nGain);
-      nGain.connect(this.masterGain);
-      nSrc.start(t);
-      nSrc.stop(t + 0.44);
-    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.coloredNoiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1200, now);
+    bp.frequency.exponentialRampToValueAtTime(2400, now + 0.35);
+    bp.Q.value = 2.0;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.11, now + 0.06);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.42);
   }
 
-  /** Pneumatic turbo blow-off valve flutter on boost release */
   public playBlowOff() {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted || !this.noiseBuffer) {
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3100, now);
+    bp.frequency.exponentialRampToValueAtTime(1200, now + 0.19);
+    bp.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.24);
+  }
+
+  /** Realistic vehicle horn + authentic Nepali bus air-horn + Tempo/Rickshaw chirp + Brass Bicycle Bell! */
+  public playHorn(vehicleClass: VehicleClass = 'bike', vehicleStyle?: string) {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    if (vehicleStyle === 'cycle') {
+      // Crisp metallic double-ring Himalayan MTB brass bicycle bell ("tring-tring!")
+      this.playBronzeBell(1760, now, 0.34, 0.13, false);
+      this.playBronzeBell(2349, now + 0.012, 0.28, 0.09, false);
+      this.playBronzeBell(1760, now + 0.145, 0.42, 0.14, false);
+      this.playBronzeBell(2349, now + 0.158, 0.34, 0.1, false);
       return;
     }
-    const t = this.ctx.currentTime;
-    const pulses = [0, 0.06, 0.12];
-    pulses.forEach((offset, idx) => {
-      if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'bandpass';
-      hp.frequency.setValueAtTime(2600 - idx * 380, t + offset);
-      hp.Q.value = 2.6;
-      const g = this.ctx.createGain();
-      const peak = 0.13 / (idx + 1);
-      g.gain.setValueAtTime(0.001, t + offset);
-      g.gain.linearRampToValueAtTime(peak, t + offset + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.055);
-      src.connect(hp);
-      hp.connect(g);
-      g.connect(this.masterGain);
-      src.start(t + offset);
-      src.stop(t + offset + 0.06);
-    });
-  }
 
-  private playExhaustPop(upshift: boolean) {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(upshift ? 95 : 145, t);
-    osc.frequency.exponentialRampToValueAtTime(38, t + 0.09);
-    gain.gain.setValueAtTime(upshift ? 0.14 : 0.18, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.11);
-  }
+    if (vehicleStyle === 'tempo' || vehicleStyle === 'rickshaw') {
+      // Friendly Kathmandu Safa Tempo / Pokhara Auto-Rickshaw quick double-beep!
+      for (const offset of [0, 0.15]) {
+        const st = now + offset;
+        for (const freq of [466, 587]) {
+          const osc = this.ctx.createOscillator();
+          const lp = this.ctx.createBiquadFilter();
+          const g = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.value = freq;
+          lp.type = 'lowpass';
+          lp.frequency.value = 1350;
+          g.gain.setValueAtTime(0.001, st);
+          g.gain.linearRampToValueAtTime(0.11, st + 0.014);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.11);
+          osc.connect(lp);
+          lp.connect(g);
+          g.connect(this.masterGain);
+          osc.start(st);
+          osc.stop(st + 0.13);
+        }
+      }
+      return;
+    }
 
-  /** Authentic vehicle-specific horn (dual-tone bike/car vs booming Nepali bus/truck pressure horn) */
-  public playHorn(vehicleClass: VehicleClass = 'bike') {
-    this.unlock();
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const freqs =
-      vehicleClass === 'bus' || vehicleClass === 'truck'
-        ? [185, 233, 277] // deep triple air-horn typical of Nepali highway coaches & trucks!
-        : vehicleClass === 'suv' || vehicleClass === 'car'
-        ? [349, 440]
-        : [392, 494];
-    const dur = vehicleClass === 'bus' || vehicleClass === 'truck' ? 0.46 : 0.3;
-    freqs.forEach((freq) => {
+    if (vehicleClass === 'truck' || vehicleClass === 'bus') {
+      // Iconic Nepali mountain highway musical air-horn (Sa–Ga–Pa warm brass cadence!)
+      const notes = [293.66, 369.99, 440.0, 587.33];
+      notes.forEach((f, idx) => {
+        if (!this.ctx || !this.masterGain) return;
+        const st = now + idx * 0.095;
+        const osc = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        const bp = this.ctx.createBiquadFilter();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc2.type = 'triangle';
+        osc.frequency.value = f;
+        osc2.frequency.value = f * 1.004;
+        bp.type = 'bandpass';
+        bp.frequency.value = f * 2.1;
+        bp.Q.value = 1.8;
+        g.gain.setValueAtTime(0.001, st);
+        g.gain.linearRampToValueAtTime(0.14, st + 0.018);
+        g.gain.exponentialRampToValueAtTime(0.001, st + (idx === 3 ? 0.34 : 0.14));
+        osc.connect(bp);
+        osc2.connect(bp);
+        bp.connect(g);
+        g.connect(this.masterGain);
+        if (this.reverbSend) g.connect(this.reverbSend);
+        osc.start(st);
+        osc2.start(st);
+        osc.stop(st + 0.36);
+        osc2.stop(st + 0.36);
+      });
+      return;
+    }
+
+    // Dual-tone automotive / motorcycle horn (warm filtered harmonic pair)
+    const pair = vehicleClass === 'bike' ? [425, 535] : [349, 440];
+    pair.forEach((freq) => {
       if (!this.ctx || !this.masterGain) return;
       const osc = this.ctx.createOscillator();
-      const filter = this.ctx.createBiquadFilter();
-      const gain = this.ctx.createGain();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(freq, t);
-      filter.type = 'bandpass';
-      filter.frequency.value = freq * 2.1;
-      filter.Q.value = vehicleClass === 'bus' || vehicleClass === 'truck' ? 1.4 : 1.8;
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(vehicleClass === 'bus' || vehicleClass === 'truck' ? 0.16 : 0.14, t + 0.02);
-      gain.gain.setValueAtTime(vehicleClass === 'bus' || vehicleClass === 'truck' ? 0.15 : 0.13, t + dur - 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + dur + 0.02);
+      osc.frequency.value = freq;
+      lp.type = 'lowpass';
+      lp.frequency.value = 1400;
+      lp.Q.value = 1.8;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.018);
+      g.gain.setValueAtTime(0.1, now + 0.22);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.36);
     });
   }
 
   public playThunder() {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    // Deep sub-bass lightning crack
-    const osc = this.ctx.createOscillator();
-    const oscGain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(64, t);
-    osc.frequency.exponentialRampToValueAtTime(22, t + 1.8);
-    oscGain.gain.setValueAtTime(0.001, t);
-    oscGain.gain.linearRampToValueAtTime(0.24, t + 0.09);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, t + 2.0);
-    osc.connect(oscGain);
-    oscGain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 2.05);
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.coloredNoiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(220, now);
+    lp.frequency.exponentialRampToValueAtTime(48, now + 2.1);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.3);
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 2.35);
+  }
 
-    // Layered rolling valley thunderclap noise tail
-    if (this.noiseBuffer) {
-      const nSrc = this.ctx.createBufferSource();
-      nSrc.buffer = this.noiseBuffer;
-      const lp = this.ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(480, t);
-      lp.frequency.exponentialRampToValueAtTime(95, t + 2.6);
-      const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.001, t);
-      nGain.gain.linearRampToValueAtTime(0.28, t + 0.12);
-      nGain.gain.exponentialRampToValueAtTime(0.14, t + 0.75);
-      nGain.gain.exponentialRampToValueAtTime(0.001, t + 2.65);
-      nSrc.connect(lp);
-      lp.connect(nGain);
-      nGain.connect(this.masterGain);
-      nSrc.start(t);
-      nSrc.stop(t + 2.7);
+  /** Authentic Nepali Bronze Temple Bell / Tibetan Singing Bowl harmonic partial synthesizer */
+  private playBronzeBell(fundamental: number, when: number, dur = 1.4, vol = 0.14, toMusicBus = false) {
+    if (!this.ctx || !this.masterGain) return;
+    const target = toMusicBus && this.musicGain ? this.musicGain : this.masterGain;
+    // Real cast-bronze bell inharmonic overtone ratios (fundamental + minor 10th + fifth shimmer)
+    const partials: Array<[number, number, number]> = [
+      [1.0, 1.0, dur],
+      [2.003, 0.42, dur * 0.72],
+      [2.756, 0.28, dur * 0.56],
+      [5.404, 0.12, dur * 0.34],
+    ];
+    for (const [ratio, weight, pDur] of partials) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(fundamental * ratio, when);
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vol * weight, when + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + pDur);
+      osc.connect(g);
+      g.connect(target);
+      if (!toMusicBus && this.reverbSend) g.connect(this.reverbSend);
+      osc.start(when);
+      osc.stop(when + pDur + 0.03);
     }
   }
 
+  /** Motorsport starting-grid light tone + brassy green-flag launch */
   public playCountdown(go: boolean) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = go ? 'triangle' : 'sine';
-    osc.frequency.setValueAtTime(go ? 784 : 440, t);
+    const now = this.ctx.currentTime;
     if (go) {
-      osc.frequency.exponentialRampToValueAtTime(1046.5, t + 0.18);
+      this.playBronzeBell(587.33, now, 0.85, 0.18, false);
+      this.playBronzeBell(880.0, now + 0.04, 0.9, 0.14, false);
+    } else {
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(440, now);
+      lp.type = 'lowpass';
+      lp.frequency.value = 1100;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.26);
     }
-    gain.gain.setValueAtTime(0.28, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + (go ? 0.42 : 0.22));
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.45);
   }
 
+  /** Realistic physical impact thud + metallic chassis scrape */
   public playImpact(intensity = 0.7) {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(135, t);
-    osc.frequency.exponentialRampToValueAtTime(34, t + 0.22);
-    gain.gain.setValueAtTime(0.28 * Math.min(1, intensity), t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.25);
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const clamped = Math.max(0.2, Math.min(1, intensity));
+
+    // Deep sub-bass body thud
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(115, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.19);
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(0.32 * clamped, now + 0.006);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    sub.connect(sg);
+    sg.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.24);
+
+    // Metallic crunch burst
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.coloredNoiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(680, now);
+    bp.frequency.exponentialRampToValueAtTime(220, now + 0.2);
+    bp.Q.value = 1.1;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.26 * clamped, now + 0.008);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    src.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.26);
   }
 
   public playBoostPad() {
-    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(320, t);
-    osc.frequency.exponentialRampToValueAtTime(880, t + 0.26);
-    gain.gain.setValueAtTime(0.2, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.34);
+    if (!this.initialized || !this.ctx || !this.masterGain || !this.coloredNoiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.coloredNoiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(360, now);
+    bp.frequency.exponentialRampToValueAtTime(1850, now + 0.28);
+    bp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.2, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.36);
   }
 
   public playSectorChime(ahead: boolean) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const notes = ahead ? [587.33, 880] : [440, 392];
-    notes.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, t + idx * 0.08);
-      gain.gain.setValueAtTime(0.14, t + idx * 0.08);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.08 + 0.28);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t + idx * 0.08);
-      osc.stop(t + idx * 0.08 + 0.3);
-    });
+    const now = this.ctx.currentTime;
+    const notes = ahead ? [587.33, 739.99, 880.0] : [587.33, 493.88];
+    notes.forEach((f, idx) => this.playBronzeBell(f, now + idx * 0.08, 0.72, 0.11, false));
   }
 
   public playLapChime() {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const freqs = [528, 792, 1056];
-    freqs.forEach((f, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, t);
-      gain.gain.setValueAtTime(0.14 / (i + 1), t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.85 + i * 0.15);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(t);
-      osc.stop(t + 1.15);
-    });
+    const now = this.ctx.currentTime;
+    [587.33, 739.99, 880.0, 1174.66].forEach((f, idx) =>
+      this.playBronzeBell(f, now + idx * 0.085, 0.95, 0.12, false)
+    );
   }
 
   public playFinishFanfare(won: boolean) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const notes = won ? [523.25, 659.25, 783.99, 1046.5] : [392, 440, 523.25];
-    notes.forEach((freq, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      const start = t + idx * 0.11;
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.18, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.65);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(start);
-      osc.stop(start + 0.7);
-    });
+    const now = this.ctx.currentTime;
+    // Authentic Nepali Pahadi pentatonic victory chime + warm bronze temple bell chord
+    const notes = won ? [587.33, 659.25, 739.99, 880.0, 1174.66] : [587.33, 493.88, 440.0];
+    notes.forEach((f, idx) => this.playBronzeBell(f, now + idx * 0.11, 1.45, 0.15, false));
   }
 
+  /** Warm metallic bronze coin chime (Nepali Mohar coin clink — never a harsh beep!) */
   public playCoinPickup(combo = 1) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const base = Math.min(1800, 880 + Math.min(combo, 12) * 58);
-    const osc = this.ctx.createOscillator();
-    const osc2 = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc2.type = 'triangle';
-    osc.frequency.setValueAtTime(base, t);
-    osc.frequency.setValueAtTime(base * 1.498, t + 0.048);
-    osc2.frequency.setValueAtTime(base * 2, t);
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(0.14, t + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
-    osc.connect(gain);
-    osc2.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(t);
-    osc2.start(t);
-    osc.stop(t + 0.22);
-    osc2.stop(t + 0.22);
+    const now = this.ctx.currentTime;
+    // Climb through the Nepali Bhupali pentatonic scale as combo grows!
+    const scale = [587.33, 659.25, 739.99, 880.0, 987.77, 1174.66, 1318.51];
+    const base = scale[Math.min(scale.length - 1, Math.max(0, combo - 1))];
+    this.playBronzeBell(base, now, 0.42, 0.1, false);
   }
 
   public playMissionComplete() {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const notes = [587.33, 739.99, 880, 1174.66];
-    notes.forEach((f, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      const st = t + i * 0.075;
-      osc.frequency.setValueAtTime(f, st);
-      gain.gain.setValueAtTime(0.18, st);
-      gain.gain.exponentialRampToValueAtTime(0.001, st + 0.45);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(st);
-      osc.stop(st + 0.48);
-    });
+    const now = this.ctx.currentTime;
+    [587.33, 739.99, 880.0, 1174.66].forEach((f, idx) =>
+      this.playBronzeBell(f, now + idx * 0.1, 1.3, 0.15, false)
+    );
   }
 
-  /** Procedural Nepali Folk Music Radio (Bansuri flute + Madal hand drum + acoustic chords) */
+  // =========================================================================
+  // AUTHENTIC NEPALESE FOLK INSTRUMENT SYNTHESIZER
+  // (Breathy Bansuri, Bowed Nepali Sarangi, Two-Headed Madal, Tungna, Singing Bowl)
+  // =========================================================================
+
   public setMusicTrack(track: MusicTrack) {
     this.musicTrack = track;
     if (track === 'off') {
@@ -982,205 +1342,455 @@ export class RallyAudio {
     }
   }
 
+  /** Authentic Two-Headed Nepali Madal (Bhale bass with khari paste + Pothi high treble + muted Ka slap) */
   private playMadalHit(type: 'dhin' | 'ta' | 'ka', when: number, vol = 0.24) {
-    if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
+    if (!this.ctx || !this.musicGain || !this.coloredNoiseBuffer) return;
+
     if (type === 'dhin') {
-      const osc = this.ctx.createOscillator();
+      // Open bass head (Bhale) with black khari tuning paste resonance (fundamental + pitched overtone!)
+      const fund = this.ctx.createOscillator();
+      const over = this.ctx.createOscillator();
       const g = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(148, when);
-      osc.frequency.exponentialRampToValueAtTime(68, when + 0.16);
-      g.gain.setValueAtTime(0.001, when);
-      g.gain.linearRampToValueAtTime(vol, when + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.001, when + 0.22);
-      osc.connect(g);
+      const og = this.ctx.createGain();
+
+      fund.type = 'sine';
+      fund.frequency.setValueAtTime(144, when);
+      fund.frequency.exponentialRampToValueAtTime(98, when + 0.065);
+      fund.frequency.exponentialRampToValueAtTime(86, when + 0.24);
+
+      over.type = 'triangle';
+      over.frequency.setValueAtTime(226, when);
+      over.frequency.exponentialRampToValueAtTime(196, when + 0.14);
+
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vol, when + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.27);
+
+      og.gain.setValueAtTime(0.0001, when);
+      og.gain.linearRampToValueAtTime(vol * 0.28, when + 0.005);
+      og.gain.exponentialRampToValueAtTime(0.0001, when + 0.14);
+
+      fund.connect(g);
+      over.connect(og);
       g.connect(this.musicGain);
-      osc.start(when);
-      osc.stop(when + 0.24);
-    } else {
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
+      og.connect(this.musicGain);
+      fund.start(when);
+      over.start(when);
+      fund.stop(when + 0.29);
+      over.stop(when + 0.16);
+
+      // Soft warm palm attack transient
+      const skin = this.ctx.createBufferSource();
+      skin.buffer = this.coloredNoiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(type === 'ta' ? 1280 : 2100, when);
-      bp.Q.value = type === 'ta' ? 2.8 : 4.2;
+      bp.frequency.value = 340;
+      bp.Q.value = 1.6;
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.0001, when);
+      sg.gain.linearRampToValueAtTime(vol * 0.42, when + 0.004);
+      sg.gain.exponentialRampToValueAtTime(0.0001, when + 0.038);
+      skin.connect(bp);
+      bp.connect(sg);
+      sg.connect(this.musicGain);
+      skin.start(when);
+      skin.stop(when + 0.045);
+    } else if (type === 'ta') {
+      // High resonant treble head (Pothi / Tang) — signature bright Nepali Madal ring!
+      const tone = this.ctx.createOscillator();
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, when);
-      g.gain.linearRampToValueAtTime(vol * (type === 'ta' ? 0.52 : 0.34), when + 0.005);
-      g.gain.exponentialRampToValueAtTime(0.001, when + 0.085);
-      src.connect(bp);
+      tone.type = 'triangle';
+      tone.frequency.setValueAtTime(328, when);
+      tone.frequency.exponentialRampToValueAtTime(268, when + 0.09);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 540;
+      bp.Q.value = 1.2;
+
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vol * 0.72, when + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.13);
+
+      tone.connect(bp);
       bp.connect(g);
       g.connect(this.musicGain);
-      src.start(when);
-      src.stop(when + 0.1);
+      tone.start(when);
+      tone.stop(when + 0.15);
+
+      // Crisp finger rim tap
+      const tap = this.ctx.createBufferSource();
+      tap.buffer = this.coloredNoiseBuffer;
+      const tbp = this.ctx.createBiquadFilter();
+      tbp.type = 'bandpass';
+      tbp.frequency.value = 1480;
+      tbp.Q.value = 2.6;
+      const tg = this.ctx.createGain();
+      tg.gain.setValueAtTime(0.0001, when);
+      tg.gain.linearRampToValueAtTime(vol * 0.45, when + 0.003);
+      tg.gain.exponentialRampToValueAtTime(0.0001, when + 0.045);
+      tap.connect(tbp);
+      tbp.connect(tg);
+      tg.connect(this.musicGain);
+      tap.start(when);
+      tap.stop(when + 0.055);
+    } else {
+      // Crisp muted woody hand slap (Ka / Chhak)
+      const slap = this.ctx.createBufferSource();
+      slap.buffer = this.coloredNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1120;
+      bp.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vol * 0.56, when + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.055);
+      slap.connect(bp);
+      bp.connect(g);
+      g.connect(this.musicGain);
+      slap.start(when);
+      slap.stop(when + 0.065);
     }
   }
 
-  private playBansuriNote(freq: number, when: number, dur: number, vol = 0.14) {
-    if (!this.ctx || !this.musicGain) return;
-    const osc = this.ctx.createOscillator();
+  /** Authentic Breathy Himalayan Bamboo Bansuri with expressive Meend glide & delayed natural vibrato */
+  private playBansuriNote(freq: number, when: number, dur: number, vol = 0.16) {
+    if (!this.ctx || !this.musicGain || !this.coloredNoiseBuffer) return;
+
+    const fund = this.ctx.createOscillator();
+    const harm2 = this.ctx.createOscillator();
+    fund.type = 'sine';
+    harm2.type = 'sine';
+
+    // Expressive Nepali meend (smooth pitch glide from approaching grace tone)
+    const startFreq =
+      Math.abs(this.lastMelodyFreq - freq) < freq * 0.45 && Math.abs(this.lastMelodyFreq - freq) > 5
+        ? this.lastMelodyFreq * 0.35 + freq * 0.65
+        : freq * 0.965;
+    this.lastMelodyFreq = freq;
+
+    fund.frequency.setValueAtTime(startFreq, when);
+    fund.frequency.exponentialRampToValueAtTime(freq, when + Math.min(0.095, dur * 0.25));
+    harm2.frequency.setValueAtTime(startFreq * 2, when);
+    harm2.frequency.exponentialRampToValueAtTime(freq * 2, when + Math.min(0.095, dur * 0.25));
+
+    // Natural delayed breath vibrato (blooms gently after attack!)
     const vib = this.ctx.createOscillator();
     const vibG = this.ctx.createGain();
-    const lp = this.ctx.createBiquadFilter();
-    const g = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(freq * 0.98, when);
-    osc.frequency.exponentialRampToValueAtTime(freq, when + 0.06);
     vib.type = 'sine';
-    vib.frequency.value = 5.4;
-    vibG.gain.value = freq * 0.011;
+    vib.frequency.value = 5.1;
+    vibG.gain.setValueAtTime(0.001, when);
+    vibG.gain.linearRampToValueAtTime(0.001, when + Math.min(0.14, dur * 0.3));
+    vibG.gain.linearRampToValueAtTime(freq * 0.011, when + Math.min(0.32, dur * 0.72));
+    vib.connect(vibG);
+    vibG.connect(fund.frequency);
+
+    const h2G = this.ctx.createGain();
+    h2G.gain.value = 0.16;
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2400;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.0001, when);
+    env.gain.linearRampToValueAtTime(vol, when + Math.min(0.075, dur * 0.22));
+    env.gain.setValueAtTime(vol * 0.86, when + Math.max(0.09, dur * 0.72));
+    env.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+
+    fund.connect(lp);
+    harm2.connect(h2G);
+    h2G.connect(lp);
+    lp.connect(env);
+    env.connect(this.musicGain);
+
+    // Authentic bamboo air-jet breathiness (bandpass breath noise tracking flute register!)
+    const breath = this.ctx.createBufferSource();
+    breath.buffer = this.coloredNoiseBuffer;
+    const bFilter = this.ctx.createBiquadFilter();
+    bFilter.type = 'bandpass';
+    bFilter.frequency.value = Math.min(3600, freq * 3.1);
+    bFilter.Q.value = 3.6;
+    const bEnv = this.ctx.createGain();
+    bEnv.gain.setValueAtTime(0.0001, when);
+    bEnv.gain.linearRampToValueAtTime(vol * 0.26, when + 0.045);
+    bEnv.gain.exponentialRampToValueAtTime(0.0001, when + dur * 0.88);
+    breath.connect(bFilter);
+    bFilter.connect(bEnv);
+    bEnv.connect(this.musicGain);
+
+    fund.start(when);
+    harm2.start(when);
+    vib.start(when);
+    breath.start(when);
+    fund.stop(when + dur + 0.04);
+    harm2.stop(when + dur + 0.04);
+    vib.stop(when + dur + 0.04);
+    breath.stop(when + dur + 0.04);
+  }
+
+  /** Iconic Nepali Gandharva Sarangi (four-string carved wooden bowed folk fiddle!) */
+  private playSarangiNote(freq: number, when: number, dur: number, vol = 0.14) {
+    if (!this.ctx || !this.musicGain || !this.engineWaves) return;
+
+    const osc = this.ctx.createOscillator();
+    osc.setPeriodicWave(this.engineWaves.sarangi);
+
+    // Expressive folk fiddle slide into the note
+    osc.frequency.setValueAtTime(freq * 0.955, when);
+    osc.frequency.exponentialRampToValueAtTime(freq, when + Math.min(0.085, dur * 0.24));
+
+    const vib = this.ctx.createOscillator();
+    const vibG = this.ctx.createGain();
+    vib.type = 'sine';
+    vib.frequency.value = 5.8;
+    vibG.gain.setValueAtTime(0.001, when);
+    vibG.gain.linearRampToValueAtTime(freq * 0.013, when + Math.min(0.24, dur * 0.6));
     vib.connect(vibG);
     vibG.connect(osc.frequency);
-    lp.type = 'lowpass';
-    lp.frequency.value = 1850;
-    g.gain.setValueAtTime(0.001, when);
-    g.gain.linearRampToValueAtTime(vol, when + 0.06);
-    g.gain.setValueAtTime(vol * 0.84, when + Math.max(0.08, dur - 0.12));
-    g.gain.exponentialRampToValueAtTime(0.001, when + dur);
-    osc.connect(lp);
-    lp.connect(g);
-    g.connect(this.musicGain);
+
+    // Dual wooden Sarangi soundbox body formants (warm woody nasal Nepali timbre!)
+    const f1 = this.ctx.createBiquadFilter();
+    f1.type = 'bandpass';
+    f1.frequency.value = 460;
+    f1.Q.value = 2.1;
+
+    const f2 = this.ctx.createBiquadFilter();
+    f2.type = 'bandpass';
+    f2.frequency.value = 1340;
+    f2.Q.value = 2.4;
+
+    const mix = this.ctx.createGain();
+    mix.gain.setValueAtTime(0.0001, when);
+    mix.gain.linearRampToValueAtTime(vol * 1.35, when + Math.min(0.07, dur * 0.22));
+    mix.gain.setValueAtTime(vol * 1.05, when + Math.max(0.08, dur * 0.72));
+    mix.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+
+    osc.connect(f1);
+    osc.connect(f2);
+    f1.connect(mix);
+    f2.connect(mix);
+    mix.connect(this.musicGain);
+
     osc.start(when);
     vib.start(when);
-    osc.stop(when + dur + 0.02);
-    vib.stop(when + dur + 0.02);
+    osc.stop(when + dur + 0.04);
+    vib.stop(when + dur + 0.04);
   }
 
-  private playPluckNote(freq: number, when: number, dur = 0.36, vol = 0.11) {
+  /** Physical Karplus-Strong Himalayan Tungna / Acoustic Guitar pluck (true acoustic string tone!) */
+  private playPluckNote(freq: number, when: number, dur = 0.65, vol = 0.15) {
     if (!this.ctx || !this.musicGain) return;
-    const osc = this.ctx.createOscillator();
+    const key = `${Math.round(freq * 2)}:${Math.round(dur * 10)}`;
+    let buf = this.pluckCache.get(key);
+    if (!buf) {
+      buf = createKarplusStrongBuffer(this.ctx, freq, Math.max(0.45, dur), 0.993);
+      if (this.pluckCache.size > 96) this.pluckCache.clear();
+      this.pluckCache.set(key, buf);
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
     const lp = this.ctx.createBiquadFilter();
-    const g = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(freq, when);
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(freq * 4.2, when);
-    lp.frequency.exponentialRampToValueAtTime(freq * 1.1, when + dur);
-    g.gain.setValueAtTime(0.001, when);
-    g.gain.linearRampToValueAtTime(vol, when + 0.009);
-    g.gain.exponentialRampToValueAtTime(0.001, when + dur);
-    osc.connect(lp);
+    lp.frequency.value = Math.min(2600, freq * 4.5);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, when);
+    src.connect(lp);
     lp.connect(g);
     g.connect(this.musicGain);
-    osc.start(when);
-    osc.stop(when + dur + 0.02);
+    src.start(when);
   }
 
-  private playCymbal(when: number, vol = 0.08) {
+  /** Warm Tanpura / Himalayan open Sa–Pa folk drone (gives instant deep Nepalese grounding) */
+  private playTanpuraDrone(rootHz: number, when: number, dur = 3.2, vol = 0.036) {
+    if (!this.ctx || !this.musicGain) return;
+    for (const ratio of [1.0, 1.5]) {
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(rootHz * ratio, when);
+      lp.type = 'lowpass';
+      lp.frequency.value = 420;
+      const w = ratio === 1.0 ? 1.0 : 0.52;
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(vol * w, when + 0.45);
+      g.gain.setValueAtTime(vol * w * 0.85, when + dur - 0.6);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.musicGain);
+      osc.start(when);
+      osc.stop(when + dur + 0.05);
+    }
+  }
+
+  /** Traditional Newari Bhusya / Jhyali bronze hand cymbals */
+  private playCymbal(when: number, vol = 0.055) {
     if (!this.ctx || !this.musicGain || !this.noiseBuffer) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 4600;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 4800;
+    bp.Q.value = 2.8;
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.001, when);
-    g.gain.linearRampToValueAtTime(vol, when + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.001, when + 0.14);
-    src.connect(hp);
-    hp.connect(g);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.linearRampToValueAtTime(vol, when + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 0.14);
+    src.connect(bp);
+    bp.connect(g);
     g.connect(this.musicGain);
     src.start(when);
     src.stop(when + 0.16);
   }
 
-  private playChime(freq: number, when: number, vol = 0.1) {
-    if (!this.ctx || !this.musicGain) return;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, when);
-    g.gain.setValueAtTime(0.001, when);
-    g.gain.linearRampToValueAtTime(vol, when + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.001, when + 1.1);
-    osc.connect(g);
-    g.connect(this.musicGain);
-    osc.start(when);
-    osc.stop(when + 1.15);
+  /** Authentic Himalayan Bronze Singing Bowl / Temple Ghanta */
+  private playChime(freq: number, when: number, vol = 0.11) {
+    this.playBronzeBell(freq, when, 2.4, vol, true);
   }
 
   private startMusicLoop() {
     const track = this.musicTrack;
     if (track === 'off' || !this.ctx) return;
+
+    // Warm natural acoustic tempos (spacious & organic, never frenetic MIDI!)
     const intervalMs =
       track === 'dhime'
-        ? 165
-        : track === 'dohori'
-        ? 185
-        : track === 'selo'
         ? 195
+        : track === 'dohori'
+        ? 215
+        : track === 'selo'
+        ? 210
         : track === 'tharu'
-        ? 200
+        ? 215
         : track === 'thamel'
-        ? 240
+        ? 250
         : track === 'sherpa'
         ? 360
-        : 310;
-    // Original copyright-safe melodies inspired by Nepal's diverse regional folk scales
-    const bansuriMel = [587.3, 0, 659.3, 740, 880, 0, 740, 659.3, 587.3, 0, 440, 493.9, 587.3, 0, 659.3, 0];
-    const seloMel = [523.25, 659.25, 784, 784, 880, 784, 659.25, 0, 587.3, 659.25, 784, 659.25, 523.25, 0, 440, 523.25];
-    const dhimeMel = [659.25, 0, 784, 880, 987.8, 0, 880, 784, 659.25, 784, 659.25, 523.25, 587.3, 0, 659.25, 0];
-    const tharuMel = [440, 523.25, 587.3, 659.25, 587.3, 523.25, 440, 0, 392, 440, 523.25, 587.3, 523.25, 440, 392, 0];
-    const sherpaMel = [587.3, 0, 0, 784, 880, 0, 1046.5, 0, 880, 0, 784, 0, 659.25, 0, 587.3, 0];
-    const dohoriMel = [587.3, 659.3, 740, 880, 987.8, 880, 740, 0, 659.3, 740, 880, 740, 659.3, 587.3, 493.9, 587.3];
-    const thamelChords = [
-      [293.66, 369.99, 440],
-      [246.94, 329.63, 392],
-      [220.0, 277.18, 329.63],
-      [293.66, 369.99, 440],
+        : 245;
+
+    // Original copyright-safe Nepali Raga Pahadi & Bhupali melodies (spacious acoustic phrasing!)
+    const bansuriJhyaure = [
+      587.33, 0, 0, 659.25, 739.99, 0, 880.0, 0, 739.99, 659.25, 0, 0,
+      587.33, 0, 493.88, 440.0, 0, 0, 493.88, 587.33, 0, 659.25, 0, 0,
     ];
+    const dohoriPluck = [
+      293.66, 0, 440.0, 369.99, 0, 440.0, 329.63, 0, 440.0, 293.66, 0, 369.99,
+      246.94, 0, 369.99, 329.63, 0, 369.99, 293.66, 0, 440.0, 293.66, 0, 0,
+    ];
+    const dohoriLead = [
+      587.33, 0, 659.25, 739.99, 0, 880.0, 739.99, 0, 659.25, 587.33, 0, 0,
+      0, 0, 587.33, 659.25, 739.99, 0, 659.25, 587.33, 493.88, 587.33, 0, 0,
+    ];
+    const seloMel = [
+      523.25, 0, 659.25, 783.99, 0, 659.25, 587.33, 0,
+      523.25, 0, 587.33, 659.25, 523.25, 0, 440.0, 0,
+    ];
+    const dhimeMel = [
+      659.25, 0, 783.99, 880.0, 0, 783.99, 659.25, 0,
+      587.33, 0, 659.25, 783.99, 659.25, 0, 523.25, 0,
+    ];
+    const tharuMel = [
+      440.0, 0, 523.25, 587.33, 0, 523.25, 440.0, 0,
+      392.0, 0, 440.0, 523.25, 440.0, 0, 392.0, 0,
+    ];
+    const sherpaMel = [
+      587.33, 0, 0, 783.99, 880.0, 0, 1046.5, 0,
+      880.0, 0, 783.99, 0, 659.25, 0, 587.33, 0,
+    ];
+    const thamelChords = [
+      [293.66, 369.99, 440.0],
+      [246.94, 329.63, 392.0],
+      [220.0, 293.66, 369.99],
+      [293.66, 369.99, 440.0],
+    ];
+
     this.musicTimer = window.setInterval(() => {
       if (!this.ctx || this.muted || this.musicTrack === 'off') return;
-      const t = this.ctx.currentTime + 0.02;
-      const s = this.musicStep % 16;
+      const humanOffset = (Math.random() - 0.5) * 0.008;
+      const t = this.ctx.currentTime + 0.025 + humanOffset;
       const curr = this.musicTrack;
+
       if (curr === 'bansuri') {
-        if (s % 4 === 0) this.playMadalHit('dhin', t, 0.16);
-        if (s % 4 === 2) this.playMadalHit('ka', t, 0.11);
-        const f = bansuriMel[s];
-        if (f > 0) this.playBansuriNote(f, t, 0.56, 0.16);
-        if (s === 0 || s === 8) this.playBansuriNote(146.83, t, 2.2, 0.045);
-      } else if (curr === 'selo') {
-        // Joyful Tamang Selo Damphu hand-drum gallop!
-        if (s % 4 === 0 || s % 4 === 3) this.playMadalHit('dhin', t, 0.24);
-        if (s % 4 === 2) this.playMadalHit('ta', t, 0.2);
-        if (s % 2 === 1) this.playCymbal(t, 0.045);
-        const f = seloMel[s];
-        if (f > 0) this.playBansuriNote(f, t, 0.26, 0.15);
-      } else if (curr === 'dhime') {
-        // Festive Newari Kathmandu Dhime drum + brass Bhusya cymbals!
-        if (s % 4 === 0 || s % 8 === 3 || s % 8 === 5) this.playMadalHit('dhin', t, 0.28);
-        if (s % 2 === 0) this.playCymbal(t, 0.09);
-        if (s % 4 === 2) this.playMadalHit('ta', t, 0.22);
-        const f = dhimeMel[s];
-        if (f > 0) this.playBansuriNote(f, t, 0.2, 0.14);
-      } else if (curr === 'tharu') {
-        // Energetic Terai Tharu Dholki celebration groove!
-        if (s % 8 === 0 || s % 8 === 2 || s % 8 === 5) this.playMadalHit('dhin', t, 0.26);
-        if (s % 8 === 1 || s % 8 === 4 || s % 8 === 6) this.playMadalHit('ta', t, 0.2);
-        if (s % 4 === 3) this.playMadalHit('ka', t, 0.16);
-        const f = tharuMel[s];
-        if (f > 0) this.playPluckNote(f, t, 0.24, 0.13);
-      } else if (curr === 'sherpa') {
-        // High-altitude Sherpa / Mustang Himalayan singing bowl & serene flute
-        if (s % 8 === 0) this.playChime(293.66, t, 0.12);
-        if (s % 8 === 4) this.playChime(440, t, 0.08);
-        if (s === 0 || s === 10) this.playMadalHit('dhin', t, 0.14);
-        const f = sherpaMel[s];
-        if (f > 0) this.playBansuriNote(f, t, 0.78, 0.15);
+        // Serene 6/8 Himalayan Bansuri + Acoustic Tungna Pluck + Warm Madal
+        const s24 = this.musicStep % 24;
+        const j6 = this.musicStep % 6;
+        if (j6 === 0) this.playMadalHit('dhin', t, 0.16);
+        if (j6 === 3) this.playMadalHit('ta', t, 0.11);
+        if (j6 === 5) this.playMadalHit('ka', t, 0.09);
+
+        if (s24 === 0 || s24 === 12) this.playTanpuraDrone(146.83, t, 3.1, 0.036);
+        const pf = dohoriPluck[s24];
+        if (pf > 0) this.playPluckNote(pf, t, 0.85, 0.13);
+        const bf = bansuriJhyaure[s24];
+        if (bf > 0) this.playBansuriNote(bf, t, 0.68, 0.12);
       } else if (curr === 'dohori') {
-        if (s % 8 === 0 || s % 8 === 3 || s % 8 === 6) this.playMadalHit('dhin', t, 0.25);
-        if (s % 8 === 2 || s % 8 === 5) this.playMadalHit('ta', t, 0.22);
-        if (s % 8 === 1 || s % 8 === 4 || s % 8 === 7) this.playMadalHit('ka', t, 0.14);
-        const f = dohoriMel[s];
-        if (f > 0) this.playBansuriNote(f, t, 0.22, 0.15);
+        // Warm Acoustic Nepali Lok Dohori — Karplus-Strong Folk Guitar/Tungna + Mellow Madal + Gentle Flute
+        const s24 = this.musicStep % 24;
+        const j6 = this.musicStep % 6;
+        if (j6 === 0) this.playMadalHit('dhin', t, 0.2);
+        if (j6 === 2) this.playMadalHit('ka', t, 0.1);
+        if (j6 === 3) this.playMadalHit('dhin', t, 0.15);
+        if (j6 === 5) this.playMadalHit('ta', t, 0.14);
+        if (s24 === 0 || s24 === 12) this.playTanpuraDrone(146.83, t, 2.7, 0.032);
+
+        const pf = dohoriPluck[s24];
+        if (pf > 0) this.playPluckNote(pf, t, 0.72, 0.16);
+        const f = dohoriLead[s24];
+        if (f > 0) {
+          if (s24 < 12) this.playBansuriNote(f, t, 0.44, 0.11);
+          else this.playPluckNote(f, t, 0.62, 0.14);
+        }
+      } else if (curr === 'selo') {
+        // Acoustic Tamang Selo Damphu + Karplus-Strong Tungna Lute + Bansuri
+        const s = this.musicStep % 16;
+        if (s % 4 === 0 || s % 4 === 3) this.playMadalHit('dhin', t, 0.2);
+        if (s % 4 === 2) this.playMadalHit('ta', t, 0.15);
+        if (s === 0 || s === 8) this.playTanpuraDrone(130.81, t, 2.2, 0.032);
+        const f = seloMel[s];
+        if (f > 0) {
+          this.playPluckNote(f * 0.5, t, 0.65, 0.16);
+          if (s % 2 === 0) this.playBansuriNote(f, t, 0.38, 0.1);
+        }
+      } else if (curr === 'dhime') {
+        // Kathmandu Newari Dhime drum + soft bronze cymbals + acoustic melody
+        const s = this.musicStep % 16;
+        if (s % 4 === 0 || s % 8 === 3 || s % 8 === 5) this.playMadalHit('dhin', t, 0.23);
+        if (s % 2 === 0) this.playCymbal(t, 0.048);
+        if (s % 4 === 2) this.playMadalHit('ta', t, 0.16);
+        const f = dhimeMel[s];
+        if (f > 0) this.playBansuriNote(f, t, 0.32, 0.11);
+      } else if (curr === 'tharu') {
+        // Terai Tharu Dholki + warm acoustic string plucks
+        const s = this.musicStep % 16;
+        if (s % 8 === 0 || s % 8 === 2 || s % 8 === 5) this.playMadalHit('dhin', t, 0.21);
+        if (s % 8 === 1 || s % 8 === 4 || s % 8 === 6) this.playMadalHit('ta', t, 0.15);
+        const f = tharuMel[s];
+        if (f > 0) {
+          this.playPluckNote(f, t, 0.55, 0.16);
+          if (s % 4 === 0) this.playBansuriNote(f * 2, t, 0.45, 0.08);
+        }
+      } else if (curr === 'sherpa') {
+        // High-altitude Everest / Mustang Singing Bowl + Serene Bansuri
+        const s = this.musicStep % 16;
+        if (s === 0) {
+          this.playChime(293.66, t, 0.12);
+          this.playTanpuraDrone(146.83, t, 5.4, 0.042);
+        }
+        if (s === 8) this.playChime(440.0, t, 0.09);
+        const f = sherpaMel[s];
+        if (f > 0) this.playBansuriNote(f, t, 0.96, 0.12);
       } else {
-        if (s % 4 === 0) this.playMadalHit('dhin', t, 0.15);
-        if (s % 4 === 2) this.playMadalHit('ta', t, 0.13);
+        // Thamel Acoustic Unplugged Folk Guitar + Gentle Madal
+        const s = this.musicStep % 16;
+        if (s % 4 === 0) this.playMadalHit('dhin', t, 0.14);
+        if (s % 4 === 2) this.playMadalHit('ta', t, 0.1);
         const chord = thamelChords[Math.floor(s / 4) % thamelChords.length];
-        if (s % 2 === 0) this.playPluckNote(chord[s % 3], t, 0.42, 0.12);
-        if (s % 4 === 0) this.playPluckNote(chord[0] * 0.5, t, 0.65, 0.1);
+        if (s % 2 === 0) this.playPluckNote(chord[s % 3], t, 0.85, 0.15);
+        if (s % 4 === 0) this.playPluckNote(chord[0] * 0.5, t, 1.0, 0.14);
       }
+
       this.musicStep++;
     }, intervalMs);
   }
@@ -1188,92 +1798,72 @@ export class RallyAudio {
   /** Natural melodic Himalayan birdsong (ambient valley chirps & eagles) */
   public maybePlayBirdsong(rainLevel: number) {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted || rainLevel > 0.45) return;
-    const now = performance.now();
-    if (now - this.lastBirdTs < 4200 + Math.random() * 4800) return;
-    this.lastBirdTs = now;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBirdTs < 4200 + Math.random() * 4800) return;
+    this.lastBirdTs = nowMs;
+
     const t = this.ctx.currentTime;
-    const chirps = 2 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < chirps; i++) {
-      const start = t + i * (0.14 + Math.random() * 0.08);
-      const base = 2400 + Math.random() * 1400;
+    const notes = 2 + Math.floor(Math.random() * 3);
+    const base = 1850 + Math.random() * 900;
+    for (let i = 0; i < notes; i++) {
+      const st = t + i * 0.13;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(base, start);
-      osc.frequency.exponentialRampToValueAtTime(base * (1.28 + Math.random() * 0.25), start + 0.045);
-      osc.frequency.exponentialRampToValueAtTime(base * 0.92, start + 0.11);
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(0.028, start + 0.018);
-      g.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+      osc.frequency.setValueAtTime(base + i * 160, st);
+      osc.frequency.exponentialRampToValueAtTime(base + 340 + i * 120, st + 0.085);
+      g.gain.setValueAtTime(0.0001, st);
+      g.gain.linearRampToValueAtTime(0.04, st + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, st + 0.11);
       osc.connect(g);
       g.connect(this.masterGain);
-      osc.start(start);
-      osc.stop(start + 0.14);
+      if (this.reverbSend) g.connect(this.reverbSend);
+      osc.start(st);
+      osc.stop(st + 0.12);
     }
   }
 
-  /** Crisp Himalayan shop brass bell + warm purchase chime */
+  /** Authentic Nepali Brass Temple / Shop Door Ghanta Bell */
   public playShopBell() {
-    this.unlock();
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    [1046.5, 1318.5, 1568].forEach((f, i) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f, t + i * 0.06);
-      g.gain.setValueAtTime(0.001, t + i * 0.06);
-      g.gain.linearRampToValueAtTime(0.14 / (i * 0.5 + 1), t + i * 0.06 + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.06 + 0.48);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(t + i * 0.06);
-      osc.stop(t + i * 0.06 + 0.52);
-    });
+    const now = this.ctx.currentTime;
+    this.playBronzeBell(880, now, 0.9, 0.12, false);
+    this.playBronzeBell(1174.66, now + 0.09, 0.95, 0.1, false);
   }
 
-  /** Distinct ignition / spool-up sound when switching vehicles at the airport */
+  /** Realistic mechanical ignition crank / turbine start on vehicle switch */
   public playVehicleSwitch(vehicleClass: VehicleClass) {
-    this.unlock();
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    if (vehicleClass === 'jet' || vehicleClass === 'heli' || vehicleClass === 'plane') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(220, t);
-      osc.frequency.exponentialRampToValueAtTime(vehicleClass === 'jet' ? 1480 : 780, t + 0.55);
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.14, t + 0.14);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
-    } else {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(62, t);
-      osc.frequency.exponentialRampToValueAtTime(vehicleClass === 'bike' ? 210 : 125, t + 0.16);
-      osc.frequency.exponentialRampToValueAtTime(56, t + 0.36);
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.16, t + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+    const now = this.ctx.currentTime;
+    if (vehicleClass === 'plane' || vehicleClass === 'jet' || vehicleClass === 'heli') {
+      this.playTurboSpool();
+      return;
     }
-    osc.connect(g);
+    const osc = this.ctx.createOscillator();
+    const lp = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    const startF = vehicleClass === 'truck' || vehicleClass === 'bus' ? 58 : vehicleClass === 'car' || vehicleClass === 'suv' ? 86 : 112;
+    osc.frequency.setValueAtTime(startF, now);
+    osc.frequency.exponentialRampToValueAtTime(startF * 2.1, now + 0.16);
+    osc.frequency.exponentialRampToValueAtTime(startF * 1.15, now + 0.36);
+    lp.type = 'lowpass';
+    lp.frequency.value = 540;
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    osc.connect(lp);
+    lp.connect(g);
     g.connect(this.masterGain);
-    osc.start(t);
-    osc.stop(t + 0.7);
+    osc.start(now);
+    osc.stop(now + 0.4);
   }
 
   public dispose() {
     this.stopMusicLoop();
-    try {
-      this.engineOsc1?.stop();
-      this.engineOsc2?.stop();
-      this.engineSubOsc?.stop();
-      this.turbineOsc?.stop();
-      this.rotorLfo?.stop();
-      this.sirenOsc?.stop();
-      this.ctx?.close();
-    } catch {
-      // Ignore cleanup issues
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
     }
     this.initialized = false;
   }

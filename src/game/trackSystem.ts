@@ -3,9 +3,13 @@ import { CITY_BY_ID, type RaceStage, type RouteMetrics, type TerrainBiome } from
 import {
   createBoostPadTexture,
   createBrakeBoardTexture,
+  createChevronSignTexture,
   createFinishBannerTexture,
+  createHighwayGantryTexture,
   createPrayerFlagTexture,
+  createRallyBoardTexture,
   createRoadTextures,
+  createStoneWallTexture,
   createTerrainTexture,
   createWaterTexture,
 } from './textures';
@@ -360,10 +364,10 @@ function createHimalayanMassifRing(
   biome: TerrainBiome,
   rand: () => number
 ): { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.MeshStandardMaterial } {
-  const segsR = 160;
-  const segsH = 26;
-  const innerR = 435;
-  const outerR = 1180;
+  const segsR = 180;
+  const segsH = 28;
+  const innerR = 1160;
+  const outerR = 2520;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
@@ -394,10 +398,10 @@ function createHimalayanMassifRing(
       const valley = Math.sin(a * 3.0 - phaseA) * 0.14;
       const ridged = Math.pow(r1, 1.55) * 0.58 + Math.pow(r2, 1.7) * 0.34 + r3 * 0.14;
       const crag = Math.sin(a * 39 + t * 13) * 0.08 + Math.cos(a * 31 - t * 9) * 0.06;
-      const maxH = biome === 'himalaya' ? 405 : biome === 'hills' ? 265 : 122;
+      const maxH = biome === 'himalaya' ? 540 : biome === 'hills' ? 350 : 145;
       const profile = Math.pow(Math.sin(t * Math.PI * 0.92), 0.88);
       const y =
-        -24 +
+        -30 +
         profile * maxH * (0.36 + ridged * 0.9 + crag + valley) *
           (t > 0.06 ? 1 : t / 0.06);
 
@@ -463,7 +467,8 @@ export function buildTrack(
   maxAnisotropy: number,
   wetness: number,
   routeMetrics?: RouteMetrics | null,
-  shadowTex?: THREE.CanvasTexture
+  shadowTex?: THREE.CanvasTexture,
+  customAnchor?: { lat: number; lng: number } | null
 ): BuiltTrack {
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
@@ -693,13 +698,13 @@ export function buildTrack(
     roadUv[(vi + 1) * 2] = 1;
     roadUv[(vi + 1) * 2 + 1] = vCoord;
 
-    const outDist = 14;
-    const skirtDepth = 22;
+    const outDist = 11.8;
+    const skirtDepth = 2.65;
     const sBase = i * 4;
     shoulderVerts.push(
-      lx, ly - 0.04, lz,
+      lx, ly - 0.03, lz,
       lx - smp.right.x * outDist, ly - skirtDepth, lz - smp.right.z * outDist,
-      rx, ry - 0.04, rz,
+      rx, ry - 0.03, rz,
       rx + smp.right.x * outDist, ry - skirtDepth, rz + smp.right.z * outDist
     );
 
@@ -875,39 +880,38 @@ export function buildTrack(
     return rawH;
   };
 
-  const groundGeo = new THREE.PlaneGeometry(2800, 2800, 128, 128);
+  const originCity = CITY_BY_ID[stage.originId];
+  // Anchor directly on the custom Google Maps pin OR real origin city center
+  // so actual city streets, real OSM buildings, and real Zoom-16 satellite imagery surround the player!
+  const centerLat = customAnchor ? customAnchor.lat : originCity ? originCity.lat : 27.7172;
+  const centerLng = customAnchor ? customAnchor.lng : originCity ? originCity.lng : 85.324;
+
+  // Exact Web-Mercator meter span matching 6x6 Zoom-16 real satellite tiles (1:1 GPS alignment!)
+  const mapZoom = 16;
+  const mapGrid = 6;
+  const metersPerTile =
+    (256 * 156543.03392 * Math.cos((centerLat * Math.PI) / 180)) / 2 ** mapZoom;
+  const exactWorldSize = metersPerTile * mapGrid; // ~3,247m in Kathmandu — exact real scale!
+
+  const groundGeo = new THREE.PlaneGeometry(exactWorldSize, exactWorldSize, 136, 136);
   groundGeo.rotateX(-Math.PI / 2);
   const gp = groundGeo.attributes.position as THREE.BufferAttribute;
   const gColors = new Float32Array(gp.count * 3);
-  const cTmp = new THREE.Color();
   for (let i = 0; i < gp.count; i++) {
     const x = gp.getX(i);
     const z = gp.getZ(i);
-    const h = groundHeightAt(x, z);
-    gp.setY(i, h);
-    // Subtle 3D elevation tinting multiplied cleanly over real satellite imagery
-    if (biome === 'himalaya') {
-      const snowBlend = THREE.MathUtils.clamp((h - 48) / 85, 0, 1);
-      cTmp.setHex(0xb8bec6).lerp(new THREE.Color(0xf4f8ff), snowBlend);
-    } else if (biome === 'terai') {
-      cTmp.setHex(0xd4dcc8).lerp(new THREE.Color(0xeef4e4), THREE.MathUtils.clamp(h / 26, 0, 1));
-    } else {
-      const ridgeBlend = THREE.MathUtils.clamp((h - 24) / 72, 0, 1);
-      cTmp.setHex(0xcbd4c0).lerp(new THREE.Color(0xdce2ea), ridgeBlend);
-    }
-    gColors[i * 3] = cTmp.r;
-    gColors[i * 3 + 1] = cTmp.g;
-    gColors[i * 3 + 2] = cTmp.b;
+    gp.setY(i, groundHeightAt(x, z));
+    gColors[i * 3] = 1;
+    gColors[i * 3 + 1] = 1;
+    gColors[i * 3 + 2] = 1;
   }
   groundGeo.setAttribute('color', new THREE.BufferAttribute(gColors, 3));
   groundGeo.computeVertexNormals();
   const groundMat = new THREE.MeshStandardMaterial({
     map: terrainTex,
-    bumpMap: terrainBumpTex,
-    bumpScale: 0.55,
     vertexColors: true,
     roughness: 0.9,
-    metalness: 0.02,
+    metalness: 0.01,
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1,
@@ -917,12 +921,8 @@ export function buildTrack(
   group.add(groundMesh);
   disposables.push(groundGeo, groundMat);
 
-  // Attach LIVE 2048px ArcGIS satellite + real highway/place labels + OpenStreetMap ground map
-  // + real AWS Terrarium DEM elevation relief + satellite-color-matched instanced 3D forests!
-  const originCity = CITY_BY_ID[stage.originId];
-  const destCity = CITY_BY_ID[stage.destinationId];
-  const centerLat = originCity && destCity ? (originCity.lat + destCity.lat) / 2 : 27.7172;
-  const centerLng = originCity && destCity ? (originCity.lng + destCity.lng) / 2 : 85.324;
+  // Attach LIVE 1:1 GPS-aligned ArcGIS satellite + real road/place labels + OpenStreetMap map
+  // + REAL OpenStreetMap 3D buildings, shops & forest polygons + organic multi-lobe 3D flora!
   const liveMapTerrain: LiveMapTerrainHandle = attachLiveMapTerrain({
     group,
     groundGeo,
@@ -931,11 +931,13 @@ export function buildTrack(
     centerLng,
     biome,
     maxAnisotropy,
-    worldSize: 2800,
+    worldSize: exactWorldSize,
+    zoomOverride: mapZoom,
+    gridOverride: mapGrid,
     baseGroundHeightAt: groundHeightAt,
     roadClearCheck: (x: number, z: number) => {
       if (isInsideAirportPad(x, z, 22)) return true;
-      const clearDistSq = (halfWidth + 20) ** 2;
+      const clearDistSq = (halfWidth + 18) ** 2;
       for (let j = 0; j < roadPts.length; j++) {
         const rp = roadPts[j];
         const dx = x - rp.x;
@@ -1129,26 +1131,35 @@ export function buildTrack(
     }
   }
 
-  // Realistic dry-stone hillside retaining walls along highway outer curves
+  // Realistic hand-stacked Himalayan dry-stone retaining walls along highway outer curves
   if (biome !== 'terai') {
     const wallStep = 3;
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x625f58, roughness: 0.96, metalness: 0.04 });
-    const wallGeo = new THREE.BoxGeometry(0.95, 2.9, 6.2);
+    const stoneWallTex = createStoneWallTexture(maxAnisotropy);
+    disposables.push(stoneWallTex);
+    const wallMat = new THREE.MeshStandardMaterial({
+      map: stoneWallTex,
+      bumpMap: terrainBumpTex,
+      bumpScale: 0.22,
+      roughness: 0.94,
+      metalness: 0.04,
+    });
+    const wallGeo = new THREE.BoxGeometry(1.05, 2.9, 6.2);
     const wallPositions: Array<{ pos: THREE.Vector3; yaw: number }> = [];
     for (let i = 4; i < sampleCount - 4; i += wallStep) {
       const smp = samples[i];
       if (Math.abs(smp.curvature) > 0.008) {
         const outerSide = smp.curvature > 0 ? 1 : -1;
-        const wx = smp.position.x + smp.right.x * outerSide * (halfWidth + 2.35);
-        const wz = smp.position.z + smp.right.z * outerSide * (halfWidth + 2.35);
+        const wx = smp.position.x + smp.right.x * outerSide * (halfWidth + 2.45);
+        const wz = smp.position.z + smp.right.z * outerSide * (halfWidth + 2.45);
         wallPositions.push({
-          pos: new THREE.Vector3(wx, smp.position.y + 1.0, wz),
+          pos: new THREE.Vector3(wx, smp.position.y + 0.95, wz),
           yaw: Math.atan2(smp.tangent.x, smp.tangent.z),
         });
       }
     }
     if (wallPositions.length > 0) {
       const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, wallPositions.length);
+      wallInst.receiveShadow = true;
       wallPositions.forEach((wp, idx) => {
         dummy.position.copy(wp.pos);
         dummy.rotation.set(0, wp.yaw, 0);
@@ -1160,6 +1171,291 @@ export function buildTrack(
       group.add(wallInst);
     }
     disposables.push(wallGeo, wallMat);
+  }
+
+  // AAA Motorsport Hairpin Chevron Warning Boards + Stacked Rubber Tire Barriers + Rally Safety Boards
+  {
+    const chevronTex = createChevronSignTexture();
+    const chevronMat = new THREE.MeshStandardMaterial({
+      map: chevronTex,
+      emissive: 0x3b2b05,
+      emissiveIntensity: 0.35,
+      roughness: 0.45,
+      metalness: 0.18,
+    });
+    const chevronGeo = new THREE.BoxGeometry(0.14, 1.15, 2.8);
+    const chevronPostGeo = new THREE.CylinderGeometry(0.06, 0.07, 2.1, 6);
+    const postMetalMat = new THREE.MeshStandardMaterial({ color: 0x8b949e, roughness: 0.45, metalness: 0.72 });
+
+    const tireGeo = new THREE.TorusGeometry(0.38, 0.17, 7, 14);
+    tireGeo.rotateX(Math.PI / 2);
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x181a1e, roughness: 0.92, metalness: 0.05 });
+
+    const boardTex1 = createRallyBoardTexture('HIMALAYA APEX', 'NEPAL MOTORSPORT SERIES', '#141923', '#e6392e');
+    const boardTex2 = createRallyBoardTexture('VISIT NEPAL', 'PRITHVI · ANNAPURNA · EVEREST', '#0c3b28', '#f0b43b');
+    const boardMat1 = new THREE.MeshStandardMaterial({ map: boardTex1, roughness: 0.5, metalness: 0.12 });
+    const boardMat2 = new THREE.MeshStandardMaterial({ map: boardTex2, roughness: 0.5, metalness: 0.12 });
+    const rallyBoardGeo = new THREE.BoxGeometry(0.18, 1.25, 5.4);
+
+    const chevSpots: Array<{ pos: THREE.Vector3; yaw: number }> = [];
+    const tireSpots: Array<{ pos: THREE.Vector3 }> = [];
+    const boardSpots1: Array<{ pos: THREE.Vector3; yaw: number }> = [];
+    const boardSpots2: Array<{ pos: THREE.Vector3; yaw: number }> = [];
+
+    for (let i = 6; i < sampleCount - 6; i += 3) {
+      const smp = samples[i];
+      const absCurv = Math.abs(smp.curvature);
+      const outerSide = smp.curvature > 0 ? 1 : -1;
+      const yaw = Math.atan2(smp.tangent.x, smp.tangent.z);
+
+      if (absCurv > 0.022 && i % 6 === 0) {
+        const cx = smp.position.x + smp.right.x * outerSide * (halfWidth + 2.05);
+        const cz = smp.position.z + smp.right.z * outerSide * (halfWidth + 2.05);
+        chevSpots.push({ pos: new THREE.Vector3(cx, smp.position.y + 1.55, cz), yaw });
+        // Double-stacked rubber tire cushion in front of apex barrier
+        for (let tier = 0; tier < 2; tier++) {
+          const tx = smp.position.x + smp.right.x * outerSide * (halfWidth + 1.32);
+          const tz = smp.position.z + smp.right.z * outerSide * (halfWidth + 1.32);
+          tireSpots.push({ pos: new THREE.Vector3(tx, smp.position.y + 0.24 + tier * 0.36, tz) });
+        }
+      } else if (absCurv > 0.011 && i % 9 === 0) {
+        const bx = smp.position.x + smp.right.x * outerSide * (halfWidth + 1.78);
+        const bz = smp.position.z + smp.right.z * outerSide * (halfWidth + 1.78);
+        const target = (i / 9) % 2 === 0 ? boardSpots1 : boardSpots2;
+        target.push({ pos: new THREE.Vector3(bx, smp.position.y + 0.72, bz), yaw });
+      }
+    }
+
+    if (chevSpots.length > 0) {
+      const chevInst = new THREE.InstancedMesh(chevronGeo, chevronMat, chevSpots.length);
+      const postInst = new THREE.InstancedMesh(chevronPostGeo, postMetalMat, chevSpots.length);
+      chevSpots.forEach((sp, idx) => {
+        dummy.position.copy(sp.pos);
+        dummy.rotation.set(0, sp.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        chevInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(sp.pos.x, sp.pos.y - 0.85, sp.pos.z);
+        dummy.updateMatrix();
+        postInst.setMatrixAt(idx, dummy.matrix);
+      });
+      chevInst.computeBoundingSphere();
+      postInst.computeBoundingSphere();
+      group.add(chevInst, postInst);
+    }
+
+    if (tireSpots.length > 0) {
+      const tireInst = new THREE.InstancedMesh(tireGeo, tireMat, tireSpots.length);
+      tireSpots.forEach((sp, idx) => {
+        dummy.position.copy(sp.pos);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        tireInst.setMatrixAt(idx, dummy.matrix);
+      });
+      tireInst.computeBoundingSphere();
+      group.add(tireInst);
+    }
+
+    const addRallyInst = (spots: Array<{ pos: THREE.Vector3; yaw: number }>, mat: THREE.Material) => {
+      if (spots.length === 0) return;
+      const inst = new THREE.InstancedMesh(rallyBoardGeo, mat, spots.length);
+      spots.forEach((sp, idx) => {
+        dummy.position.copy(sp.pos);
+        dummy.rotation.set(0, sp.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(idx, dummy.matrix);
+      });
+      inst.computeBoundingSphere();
+      group.add(inst);
+    };
+    addRallyInst(boardSpots1, boardMat1);
+    addRallyInst(boardSpots2, boardMat2);
+
+    disposables.push(
+      chevronTex,
+      chevronMat,
+      chevronGeo,
+      chevronPostGeo,
+      postMetalMat,
+      tireGeo,
+      tireMat,
+      boardTex1,
+      boardTex2,
+      boardMat1,
+      boardMat2,
+      rallyBoardGeo
+    );
+  }
+
+  // Sleek Curved Highway LED Streetlamps lining the racing boulevard (InstancedMesh for 60fps!)
+  {
+    const lampStep = 14;
+    const lampPositions: Array<{ pos: THREE.Vector3; yaw: number; side: number }> = [];
+    for (let i = 4; i < sampleCount - 4; i += lampStep) {
+      const smp = samples[i];
+      const side = (i / lampStep) % 2 === 0 ? -1 : 1;
+      const lx = smp.position.x + smp.right.x * side * (halfWidth + 2.15);
+      const lz = smp.position.z + smp.right.z * side * (halfWidth + 2.15);
+      if (isInsideAirportPad(lx, lz, 4)) continue;
+      lampPositions.push({
+        pos: new THREE.Vector3(lx, smp.position.y, lz),
+        yaw: Math.atan2(smp.tangent.x, smp.tangent.z),
+        side,
+      });
+    }
+    if (lampPositions.length > 0) {
+      const poleGeo = new THREE.CylinderGeometry(0.09, 0.14, 8.4, 7);
+      const armGeo = new THREE.BoxGeometry(2.4, 0.12, 0.14);
+      const headGeo = new THREE.BoxGeometry(0.95, 0.14, 0.36);
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.42, metalness: 0.78 });
+      const glowMat = new THREE.MeshStandardMaterial({
+        color: 0xfff1d6,
+        emissive: 0xffc872,
+        emissiveIntensity: 0.85,
+        roughness: 0.25,
+      });
+
+      const poleInst = new THREE.InstancedMesh(poleGeo, metalMat, lampPositions.length);
+      const armInst = new THREE.InstancedMesh(armGeo, metalMat, lampPositions.length);
+      const headInst = new THREE.InstancedMesh(headGeo, glowMat, lampPositions.length);
+
+      lampPositions.forEach((lp, idx) => {
+        const rightX = Math.cos(lp.yaw);
+        const rightZ = -Math.sin(lp.yaw);
+        dummy.position.set(lp.pos.x, lp.pos.y + 4.2, lp.pos.z);
+        dummy.rotation.set(0, lp.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        poleInst.setMatrixAt(idx, dummy.matrix);
+
+        // Cantilever arm extending inward over the road edge
+        const inward = -lp.side;
+        dummy.position.set(lp.pos.x + rightX * inward * 1.15, lp.pos.y + 8.32, lp.pos.z + rightZ * inward * 1.15);
+        dummy.rotation.set(0, lp.yaw, 0);
+        dummy.updateMatrix();
+        armInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(lp.pos.x + rightX * inward * 2.15, lp.pos.y + 8.22, lp.pos.z + rightZ * inward * 2.15);
+        dummy.rotation.set(0, lp.yaw, 0);
+        dummy.updateMatrix();
+        headInst.setMatrixAt(idx, dummy.matrix);
+      });
+
+      poleInst.computeBoundingSphere();
+      armInst.computeBoundingSphere();
+      headInst.computeBoundingSphere();
+      group.add(poleInst, armInst, headInst);
+      disposables.push(poleGeo, armGeo, headGeo, metalMat, glowMat);
+    }
+  }
+
+  // Authentic Nepali Yellow-Top Concrete Kilometer Mileposts along the shoulder
+  {
+    const msBaseGeo = new THREE.BoxGeometry(0.42, 0.72, 0.24);
+    const msTopGeo = new THREE.BoxGeometry(0.44, 0.24, 0.26);
+    const msBaseMat = new THREE.MeshStandardMaterial({ color: 0xebeae4, roughness: 0.85 });
+    const msTopMat = new THREE.MeshStandardMaterial({ color: 0xf0b429, roughness: 0.65 });
+    const msPositions: Array<{ pos: THREE.Vector3; yaw: number }> = [];
+    for (let i = 10; i < sampleCount - 8; i += 24) {
+      const smp = samples[i];
+      const mx = smp.position.x + smp.right.x * (halfWidth + 1.95);
+      const mz = smp.position.z + smp.right.z * (halfWidth + 1.95);
+      msPositions.push({
+        pos: new THREE.Vector3(mx, smp.position.y, mz),
+        yaw: Math.atan2(smp.tangent.x, smp.tangent.z),
+      });
+    }
+    if (msPositions.length > 0) {
+      const baseInst = new THREE.InstancedMesh(msBaseGeo, msBaseMat, msPositions.length);
+      const topInst = new THREE.InstancedMesh(msTopGeo, msTopMat, msPositions.length);
+      msPositions.forEach((mp, idx) => {
+        dummy.position.set(mp.pos.x, mp.pos.y + 0.36, mp.pos.z);
+        dummy.rotation.set(0, mp.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        baseInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(mp.pos.x, mp.pos.y + 0.82, mp.pos.z);
+        dummy.updateMatrix();
+        topInst.setMatrixAt(idx, dummy.matrix);
+      });
+      baseInst.computeBoundingSphere();
+      topInst.computeBoundingSphere();
+      group.add(baseInst, topInst);
+    }
+    disposables.push(msBaseGeo, msTopGeo, msBaseMat, msTopMat);
+  }
+
+  // Authentic Department of Roads Nepal Overhead Highway Sign Gantries
+  {
+    const destCity = CITY_BY_ID[stage.destinationId];
+    const origCity = CITY_BY_ID[stage.originId];
+    const gantrySpecs = [
+      {
+        frac: 0.19,
+        code: biome === 'terai' ? 'H01' : 'H04',
+        en: `${origCity?.name ?? 'KATHMANDU'} EXPRESSWAY`,
+        ne: 'राष्ट्रिय राजमार्ग · नेपाल',
+        km: '2.4 km',
+      },
+      {
+        frac: 0.48,
+        code: biome === 'himalaya' ? 'H10' : 'NH02',
+        en: `${destCity?.name ?? stage.name} SECTOR`,
+        ne: 'पोखरा · काठमाडौं · चितवन',
+        km: '1.2 km',
+      },
+      {
+        frac: 0.76,
+        code: 'APEX',
+        en: `${stage.name.slice(0, 18)}`,
+        ne: 'हिमालय एपेक्स राजमार्ग',
+        km: '500 m',
+      },
+    ];
+    const trussMat = new THREE.MeshStandardMaterial({ color: 0x5c6672, roughness: 0.38, metalness: 0.82 });
+    const gPillarGeo = new THREE.CylinderGeometry(0.28, 0.34, 8.2, 8);
+    const gBeamGeo = new THREE.BoxGeometry(roadWidth + 4.4, 0.42, 0.42);
+    const gSignGeo = new THREE.BoxGeometry(roadWidth * 0.78, 2.35, 0.16);
+    disposables.push(trussMat, gPillarGeo, gBeamGeo, gSignGeo);
+
+    for (const gs of gantrySpecs) {
+      const smp = samples[Math.min(sampleCount - 4, Math.floor(sampleCount * gs.frac))];
+      const hwGantry = new THREE.Group();
+      hwGantry.position.copy(smp.position);
+      hwGantry.rotation.y = Math.atan2(smp.tangent.x, smp.tangent.z);
+
+      for (const side of [-1, 1]) {
+        const pil = new THREE.Mesh(gPillarGeo, trussMat);
+        pil.position.set(side * (halfWidth + 2.0), 4.1, 0);
+        hwGantry.add(pil);
+      }
+      const beam = new THREE.Mesh(gBeamGeo, trussMat);
+      beam.position.set(0, 7.85, 0);
+      hwGantry.add(beam);
+
+      const signTex = createHighwayGantryTexture(gs.code, gs.en, gs.ne, gs.km);
+      const signMat = new THREE.MeshStandardMaterial({
+        map: signTex,
+        roughness: 0.38,
+        metalness: 0.22,
+      });
+      disposables.push(signTex, signMat);
+      const sign = new THREE.Mesh(gSignGeo, signMat);
+      sign.position.set(0, 7.55, 0.24);
+      hwGantry.add(sign);
+
+      // Reverse sign face so it looks realistic from rear-view / free-roam reverse driving
+      const signBack = new THREE.Mesh(gSignGeo, signMat);
+      signBack.position.set(0, 7.55, -0.24);
+      signBack.rotation.y = Math.PI;
+      hwGantry.add(signBack);
+
+      group.add(hwGantry);
+    }
   }
 
   // Roadside wooden/concrete utility poles with sagging power lines
@@ -1201,21 +1497,48 @@ export function buildTrack(
   }
   disposables.push(utilPoleGeo, utilBarGeo, utilMat, wireMat);
 
-  // Ultra-Lush Dense 3-Band Evergreen Forests (roadside groves + mid-valley + mountain foothill slopes!)
-  const treeCount = biome === 'himalaya' ? 620 : 880;
-  const trunkGeo = new THREE.CylinderGeometry(0.19, 0.36, 4.4, 7);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.95 });
-  const canopyGeo =
-    biome === 'terai'
-      ? new THREE.IcosahedronGeometry(3.2, 1)
-      : new THREE.ConeGeometry(2.85, 5.8, 8);
-  const upperCanopyGeo =
-    biome === 'terai'
-      ? new THREE.IcosahedronGeometry(2.25, 1)
-      : new THREE.ConeGeometry(1.9, 5.1, 8);
+  // Natural roadside & hillside organic foliage trees (complementing the 1,000+ real satellite-matched forest trees!)
+  const treeCount = biome === 'himalaya' ? 280 : 340;
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.36, 4.2, 7);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x443122, roughness: 0.95 });
+  const leafC = document.createElement('canvas');
+  leafC.width = 128;
+  leafC.height = 128;
+  const leafCtx = leafC.getContext('2d');
+  if (leafCtx) {
+    leafCtx.fillStyle = '#aeb9a4';
+    leafCtx.fillRect(0, 0, 128, 128);
+    for (let li = 0; li < 420; li++) {
+      const sh = 125 + Math.floor(rand() * 125);
+      leafCtx.fillStyle = `rgba(${sh - 18},${sh},${sh - 22},0.65)`;
+      leafCtx.beginPath();
+      leafCtx.ellipse(
+        rand() * 128,
+        rand() * 128,
+        4 + rand() * 8,
+        2 + rand() * 5,
+        rand() * Math.PI,
+        0,
+        Math.PI * 2
+      );
+      leafCtx.fill();
+    }
+  }
+  const roadLeafTex = new THREE.CanvasTexture(leafC);
+  roadLeafTex.colorSpace = THREE.SRGBColorSpace;
+  roadLeafTex.wrapS = THREE.RepeatWrapping;
+  roadLeafTex.wrapT = THREE.RepeatWrapping;
+  disposables.push(roadLeafTex);
+
+  const canopyGeo = new THREE.SphereGeometry(2.65, 9, 7);
+  const upperCanopyGeo = new THREE.SphereGeometry(1.9, 8, 6);
   const canopyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.84,
+    map: roadLeafTex,
+    bumpMap: roadLeafTex,
+    bumpScale: 0.24,
+    roughness: 0.86,
+    metalness: 0.02,
     flatShading: false,
   });
 
@@ -1230,68 +1553,51 @@ export function buildTrack(
     let tx = 0;
     let tz = 0;
     let isFoothill = false;
-    if (placedTrees < Math.floor(treeCount * 0.42)) {
+    if (placedTrees < Math.floor(treeCount * 0.65)) {
       const smp = samples[Math.floor(rand() * sampleCount)];
       const side = rand() > 0.5 ? 1 : -1;
-      const lat = side * (halfWidth + 8.5 + rand() * 62);
-      tx = smp.position.x + smp.right.x * lat;
-      tz = smp.position.z + smp.right.z * lat;
-    } else if (placedTrees < Math.floor(treeCount * 0.72)) {
-      const smp = samples[Math.floor(rand() * sampleCount)];
-      const side = rand() > 0.5 ? 1 : -1;
-      isFoothill = true;
-      const lat = side * (halfWidth + 68 + rand() * 145);
+      const lat = side * (halfWidth + 9.5 + rand() * 44);
       tx = smp.position.x + smp.right.x * lat;
       tz = smp.position.z + smp.right.z * lat;
     } else {
-      // Wide radial forest ring blanketing the entire valley floor & lower mountain slopes!
-      const ang = rand() * Math.PI * 2;
-      const r = 110 + rand() * 340;
-      tx = Math.cos(ang) * r;
-      tz = Math.sin(ang) * r;
+      const smp = samples[Math.floor(rand() * sampleCount)];
+      const side = rand() > 0.5 ? 1 : -1;
       isFoothill = true;
+      const lat = side * (halfWidth + 58 + rand() * 120);
+      tx = smp.position.x + smp.right.x * lat;
+      tz = smp.position.z + smp.right.z * lat;
     }
     if (isInsideAirportPad(tx, tz, 14)) continue;
-    // Ensure radial trees never land on the road surface
-    let tooCloseToRoad = false;
-    if (placedTrees >= Math.floor(treeCount * 0.72)) {
-      for (let j = 0; j < roadPts.length; j += 2) {
-        const d2 = (tx - roadPts[j].x) ** 2 + (tz - roadPts[j].z) ** 2;
-        if (d2 < (halfWidth + 11) ** 2) {
-          tooCloseToRoad = true;
-          break;
-        }
-      }
-      if (tooCloseToRoad) continue;
-    }
     const ty = groundHeightAt(tx, tz);
-    const s = (isFoothill ? 1.2 : 0.88) + rand() * 0.85;
+    const s = (isFoothill ? 1.1 : 0.85) + rand() * 0.65;
+    const yaw = rand() * Math.PI * 2;
 
-    dummy.position.set(tx, ty + 2.0 * s, tz);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.position.set(tx, ty + 1.9 * s, tz);
+    dummy.rotation.set((rand() - 0.5) * 0.08, yaw, (rand() - 0.5) * 0.08);
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(placedTrees, dummy.matrix);
 
-    dummy.position.set(tx, ty + (biome === 'terai' ? 4.6 : 4.5) * s, tz);
+    dummy.position.set(tx, ty + 4.4 * s, tz);
+    dummy.scale.set(s * 1.05, s * (biome === 'himalaya' ? 1.32 : 0.86), s * 1.0);
     dummy.updateMatrix();
     canopyInst.setMatrixAt(placedTrees, dummy.matrix);
 
-    dummy.position.set(tx, ty + (biome === 'terai' ? 6.6 : 7.5) * s, tz);
-    dummy.rotation.y += 0.45;
+    dummy.position.set(tx + Math.cos(yaw) * 1.2 * s, ty + 5.7 * s, tz + Math.sin(yaw) * 1.2 * s);
+    dummy.scale.set(s * 0.88, s * (biome === 'himalaya' ? 1.18 : 0.78), s * 0.85);
     dummy.updateMatrix();
     upperInst.setMatrixAt(placedTrees, dummy.matrix);
 
     if (biome === 'himalaya') {
-      tint.setHex(rand() > 0.2 ? 0x1b4230 : 0x28543f);
-      topTint.setHex(rand() > 0.5 ? 0xdbe6f0 : 0x2a5c44);
+      tint.setHex(rand() > 0.25 ? 0x1e4432 : 0x2a5640);
+      topTint.setHex(rand() > 0.55 ? 0xd8e4ee : 0x2e6148);
     } else if (biome === 'terai') {
-      tint.setHex(rand() > 0.28 ? 0x1e4d1f : 0x2f6529);
-      topTint.setHex(rand() > 0.48 ? 0x3b7631 : 0x4e8539);
+      tint.setHex(rand() > 0.28 ? 0x225224 : 0x33682d);
+      topTint.setHex(rand() > 0.48 ? 0x3f7a35 : 0x528a3d);
     } else {
-      const isRhodo = rand() > 0.87;
-      tint.setHex(isRhodo ? 0x9e1f32 : rand() > 0.42 ? 0x1c4b27 : 0x2b6132);
-      topTint.setHex(isRhodo ? 0xc73046 : 0x3d7841);
+      const isRhodo = rand() > 0.88;
+      tint.setHex(isRhodo ? 0x22502a : rand() > 0.42 ? 0x204f2b : 0x2e6334);
+      topTint.setHex(isRhodo ? 0xc22b44 : 0x417a45);
     }
     canopyInst.setColorAt(placedTrees, tint);
     upperInst.setColorAt(placedTrees, topTint);
@@ -1306,28 +1612,39 @@ export function buildTrack(
   group.add(trunkInst, canopyInst, upperInst);
   disposables.push(trunkGeo, trunkMat, canopyGeo, upperCanopyGeo, canopyMat);
 
-  // Dense evergreen forest undergrowth & roadside ferns
-  const bushCount = 320;
-  const bushGeo = new THREE.DodecahedronGeometry(1.12, 0);
+  // Dense evergreen forest undergrowth, roadside shrubs & grass clumps hugging the track verge
+  const bushCount = 460;
+  const bushGeo = new THREE.DodecahedronGeometry(1.08, 0);
   const bushMat = new THREE.MeshStandardMaterial({
-    color: biome === 'himalaya' ? 0x28503c : biome === 'terai' ? 0x285c24 : 0x235229,
-    roughness: 0.94,
+    color: 0xffffff,
+    roughness: 0.92,
   });
   const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCount);
+  const bushTint = new THREE.Color();
   let bPlaced = 0;
   for (let bi = 0; bi < bushCount * 2 && bPlaced < bushCount; bi++) {
     const smp = samples[Math.floor(rand() * sampleCount)];
     const side = rand() > 0.5 ? 1 : -1;
-    const lat = side * (halfWidth + 3.4 + rand() * 48);
+    // Concentrate 55% of undergrowth close to the road shoulder for crisp racing parallax!
+    const nearVerge = bi % 5 !== 0;
+    const lat = side * (halfWidth + (nearVerge ? 2.6 + rand() * 14 : 16 + rand() * 44));
     const bx = smp.position.x + smp.right.x * lat;
     const bz = smp.position.z + smp.right.z * lat;
     if (isInsideAirportPad(bx, bz, 8)) continue;
     const by = groundHeightAt(bx, bz);
-    dummy.position.set(bx, by + 0.6, bz);
+    dummy.position.set(bx, by + 0.52, bz);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(0.9 + rand() * 1.15, 0.55 + rand() * 0.68, 0.9 + rand() * 1.15);
+    dummy.scale.set(0.8 + rand() * 1.15, 0.48 + rand() * 0.65, 0.8 + rand() * 1.15);
     dummy.updateMatrix();
     bushInst.setMatrixAt(bPlaced, dummy.matrix);
+    if (biome === 'himalaya') {
+      bushTint.setHex(rand() > 0.5 ? 0x2a523e : 0x3b634b);
+    } else if (biome === 'terai') {
+      bushTint.setHex(rand() > 0.45 ? 0x2d6428 : 0x457d32);
+    } else {
+      bushTint.setHex(rand() > 0.5 ? 0x275a2d : 0x3c7238);
+    }
+    bushInst.setColorAt(bPlaced, bushTint);
     bPlaced++;
   }
   bushInst.count = bPlaced;
@@ -1540,8 +1857,8 @@ export function buildTrack(
     const lightPodMat = new THREE.MeshStandardMaterial({
       color: 0xffd26a,
       emissive: 0xff9e2c,
-      emissiveIntensity: 2.2,
-      roughness: 0.15,
+      emissiveIntensity: 0.95,
+      roughness: 0.22,
     });
     for (let li = -2; li <= 2; li++) {
       const pod = new THREE.Mesh(lightPodGeo, lightPodMat);

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  APIProvider,
   AdvancedMarker,
   Map as GoogleMap,
   useMap,
@@ -8,6 +7,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import {
   AlertTriangle,
+  Car,
   CloudRain,
   Compass,
   ExternalLink,
@@ -68,6 +68,7 @@ interface NepalMapModalProps {
   weatherOverride: WeatherOverride;
   onChangeWeatherOverride: (ov: WeatherOverride) => void;
   playerGps?: PlayerGpsLocation | null;
+  onTeleportToGps?: (lat: number, lng: number, label?: string) => void;
 }
 
 const ROUTE_CACHE_KEY = 'himalaya-apex-route-cache-v2';
@@ -158,7 +159,7 @@ function RouteOverlay({
   computeToken,
   onRouteMetrics,
 }: RouteOverlayProps) {
-  const map = useMap();
+  const map = useMap('nepal-atlas-google-map');
   const routesLib = useMapsLibrary('routes') as unknown as {
     Route: {
       computeRoutes: (req: {
@@ -287,17 +288,38 @@ function MapCameraControls({
   playerGps,
   focusToken,
   resetToken,
+  showTraffic,
 }: {
   playerGps?: PlayerGpsLocation | null;
   focusToken: number;
   resetToken: number;
+  showTraffic: boolean;
 }) {
-  const map = useMap();
+  const map = useMap('nepal-atlas-google-map');
+  const mapsLib = useMapsLibrary('maps') as unknown as {
+    TrafficLayer?: new () => { setMap: (m: unknown) => void };
+  } | null;
+  const trafficRef = useRef<{ setMap: (m: unknown) => void } | null>(null);
+
+  useEffect(() => {
+    if (!map || !mapsLib?.TrafficLayer) return;
+    if (showTraffic) {
+      if (!trafficRef.current) {
+        trafficRef.current = new mapsLib.TrafficLayer();
+      }
+      trafficRef.current.setMap(map);
+    } else if (trafficRef.current) {
+      trafficRef.current.setMap(null);
+    }
+    return () => {
+      trafficRef.current?.setMap(null);
+    };
+  }, [map, mapsLib, showTraffic]);
 
   useEffect(() => {
     if (!map || !playerGps || focusToken === 0) return;
     map.panTo({ lat: playerGps.lat, lng: playerGps.lng });
-    map.setZoom(12);
+    map.setZoom(14);
   }, [map, playerGps, focusToken]);
 
   useEffect(() => {
@@ -384,6 +406,7 @@ export function NepalMapModal({
   weatherOverride,
   onChangeWeatherOverride,
   playerGps,
+  onTeleportToGps,
 }: NepalMapModalProps) {
   const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
   const [originId, setOriginId] = useState<string>(currentStage.originId);
@@ -401,6 +424,8 @@ export function NepalMapModal({
   const [computeToken, setComputeToken] = useState(0);
   const [focusGpsToken, setFocusGpsToken] = useState(0);
   const [resetViewToken, setResetViewToken] = useState(0);
+  const [showTraffic, setShowTraffic] = useState(true);
+  const [clickedPin, setClickedPin] = useState<{ lat: number; lng: number } | null>(null);
   const [intelLoading, setIntelLoading] = useState(false);
   const [intelError, setIntelError] = useState<string | null>(null);
   const [intelByCity, setIntelByCity] = useState<Record<string, CityIntelResponse>>({});
@@ -727,8 +752,9 @@ export function NepalMapModal({
           {/* Center: Interactive Live Google Map */}
           <div className="relative min-h-[300px] flex-1 bg-[#0b0e12]">
             {apiKey ? (
-              <APIProvider apiKey={apiKey} language="en" region="NP">
+              <>
                 <GoogleMap
+                  id="nepal-atlas-google-map"
                   mapId="DEMO_MAP_ID"
                   defaultMapTypeId="hybrid"
                   defaultCenter={{ lat: 27.95, lng: 84.35 }}
@@ -740,11 +766,17 @@ export function NepalMapModal({
                   fullscreenControl={false}
                   internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
                   style={{ width: '100%', height: '100%' }}
+                  onClick={(ev) => {
+                    const ll = ev.detail?.latLng;
+                    if (!ll) return;
+                    setClickedPin({ lat: ll.lat, lng: ll.lng });
+                  }}
                 >
                   <MapCameraControls
                     playerGps={playerGps}
                     focusToken={focusGpsToken}
                     resetToken={resetViewToken}
+                    showTraffic={showTraffic}
                   />
                   <RouteOverlay
                     origin={originCity}
@@ -769,6 +801,20 @@ export function NepalMapModal({
                           ▲
                         </span>
                         <span>{playerGps.onFoot ? 'YOU (FOOT)' : 'YOU'}</span>
+                      </div>
+                    </AdvancedMarker>
+                  )}
+                  {clickedPin && (
+                    <AdvancedMarker
+                      position={clickedPin}
+                      zIndex={95}
+                      title="Custom Nepal Pin"
+                    >
+                      <div className="flex flex-col items-center">
+                        <div className="rounded-sm border border-[#f0b43b] bg-[#161108]/95 px-2 py-0.5 text-[10px] font-black text-[#ffd978] shadow-xl">
+                          {clickedPin.lat.toFixed(4)}°N, {clickedPin.lng.toFixed(4)}°E
+                        </div>
+                        <div className="mt-0.5 h-3 w-3 rounded-full border-2 border-white bg-[#e6392e]" />
                       </div>
                     </AdvancedMarker>
                   )}
@@ -812,8 +858,20 @@ export function NepalMapModal({
                     );
                   })}
                 </GoogleMap>
-                {/* Live Camera Action Controls */}
+                {/* Live Camera & Traffic Action Controls */}
                 <div className="pointer-events-auto absolute right-3 top-14 z-10 flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowTraffic((t) => !t)}
+                    className={`flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[10px] font-bold shadow-lg transition ${
+                      showTraffic
+                        ? 'border-[#22c55e]/75 bg-[#0d2617]/94 text-[#86efac]'
+                        : 'border-[#4a5464] bg-[#12161d]/92 text-[#d4d9e2] hover:border-[#22c55e]'
+                    }`}
+                  >
+                    <Car className="h-3.5 w-3.5" />
+                    {showTraffic ? 'Traffic ON' : 'Traffic OFF'}
+                  </button>
                   {playerGps && (
                     <button
                       type="button"
@@ -833,7 +891,37 @@ export function NepalMapModal({
                     Fit Nepal
                   </button>
                 </div>
-              </APIProvider>
+                {/* Click-Anywhere Custom Teleport Prompt */}
+                {clickedPin && onTeleportToGps && (
+                  <div className="pointer-events-auto absolute bottom-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-sm border border-[#f0b43b] bg-[#141008]/96 px-3.5 py-2 shadow-2xl">
+                    <MapPin className="h-4 w-4 text-[#f0b43b]" />
+                    <div className="text-[11px] leading-tight">
+                      <div className="font-extrabold text-white">Drive Directly Here on Google Maps</div>
+                      <div className="font-mono-num text-[10px] text-[#cfd8e6]">
+                        {clickedPin.lat.toFixed(4)}°N, {clickedPin.lng.toFixed(4)}°E
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onTeleportToGps(clickedPin.lat, clickedPin.lng);
+                        setClickedPin(null);
+                        onClose();
+                      }}
+                      className="rounded-sm bg-[#e6392e] px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-white hover:bg-[#f2473c]"
+                    >
+                      Drive Here
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClickedPin(null)}
+                      className="rounded-sm border border-white/15 px-2 py-1 text-[10px] font-bold text-white/75 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </>
             ) : (
               <LiveSatelliteNepalMap
                 cities={NEPAL_CITIES}

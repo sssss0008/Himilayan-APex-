@@ -1513,11 +1513,488 @@ function buildTwinOtterPlane(spec: BikeSpec, shadowTex: THREE.CanvasTexture, opt
   };
 }
 
+/** Authentic 3-wheeled Kathmandu Safa Tempo (electric blue/white) & Pokhara Auto-Rickshaw (green/yellow Tuk-Tuk) */
+function buildThreeWheelerVehicle(
+  spec: BikeSpec,
+  shadowTex: THREE.CanvasTexture,
+  opts: BuildVehicleOpts = {}
+): BikeRig {
+  const isGhost = Boolean(opts.isGhost);
+  const isTempo = spec.style === 'tempo';
+  const liv: BikeLivery = opts.livery ?? {
+    primaryColor: spec.primaryColor,
+    accentColor: spec.accentColor,
+    frameColor: spec.frameColor,
+    rimColor: '#c4cbd4',
+    decalStyle: 'heritage',
+    finish: 'gloss',
+    visorTint: 'clear',
+    numberPlate: isTempo ? 'BA 1 HA' : 'GA 1 HA',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.85,
+    finalDrive: 0.92,
+  };
+
+  const root = new THREE.Group();
+  const bodyLean = new THREE.Group();
+  root.add(bodyLean);
+
+  const primaryMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(liv.primaryColor),
+    roughness: 0.28,
+    metalness: 0.25,
+    clearcoat: 0.72,
+    transparent: isGhost,
+    opacity: isGhost ? 0.45 : 1,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(liv.accentColor),
+    roughness: 0.35,
+    metalness: 0.2,
+    transparent: isGhost,
+    opacity: isGhost ? 0.45 : 1,
+  });
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(liv.frameColor),
+    roughness: 0.52,
+    metalness: 0.72,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(liv.rimColor),
+    roughness: 0.28,
+    metalness: 0.82,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x17191d, roughness: 0.9 });
+  const caliperMat = new THREE.MeshStandardMaterial({ color: 0xc9261e, roughness: 0.4 });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0xaad4ec,
+    roughness: 0.1,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.46,
+  });
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x2a1f1c, roughness: 0.85 });
+  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd9e0e8, roughness: 0.18, metalness: 0.92 });
+  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff0cc, emissiveIntensity: 1.5 });
+  const tailLightMat = new THREE.MeshStandardMaterial({ color: 0xcc2018, emissive: 0xff2218, emissiveIntensity: 0.9 });
+  const visorMat = glassMat;
+  const helmetMat = new THREE.MeshPhysicalMaterial({ color: 0x1d232c, roughness: 0.45, clearcoat: 0.3 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: 0x26384d, roughness: 0.8 });
+
+  const bodyLen = isTempo ? 3.25 : 2.65;
+  const bodyW = isTempo ? 1.48 : 1.34;
+  const cabH = isTempo ? 1.88 : 1.72;
+
+  // Floor chassis & lower body tub
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(bodyW, 0.22, bodyLen), frameMat);
+  floor.position.set(0, 0.34, 0);
+  floor.castShadow = true;
+  bodyLean.add(floor);
+
+  // Curved nose cowling (iconic 3-wheeler snout!)
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.88, 0.78, 0.72), primaryMat);
+  nose.position.set(0, 0.76, -bodyLen * 0.5 + 0.34);
+  nose.castShadow = true;
+  bodyLean.add(nose);
+
+  const noseStripe = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.9, 0.18, 0.75), accentMat);
+  noseStripe.position.set(0, 0.84, -bodyLen * 0.5 + 0.34);
+  bodyLean.add(noseStripe);
+
+  // Front chrome bumper guard
+  const bumper = new THREE.Mesh(new THREE.TorusGeometry(bodyW * 0.42, 0.035, 8, 16, Math.PI), chromeMat);
+  bumper.rotation.x = Math.PI / 2;
+  bumper.rotation.z = Math.PI;
+  bumper.position.set(0, 0.46, -bodyLen * 0.5 + 0.12);
+  bodyLean.add(bumper);
+
+  // Windshield & frame
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.82, 0.62, 0.06), glassMat);
+  windshield.position.set(0, 1.38, -bodyLen * 0.5 + 0.56);
+  windshield.rotation.x = -0.18;
+  bodyLean.add(windshield);
+
+  // Side lower panels + open Nepali passenger cabin with facing wooden/vinyl side benches!
+  const sideLen = bodyLen - 0.78;
+  for (const s of [-1, 1]) {
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.64, sideLen), primaryMat);
+    panel.position.set(s * (bodyW * 0.46), 0.74, 0.32);
+    panel.castShadow = true;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.115, 0.15, sideLen), accentMat);
+    stripe.position.set(s * (bodyW * 0.46), 0.88, 0.32);
+    bodyLean.add(panel, stripe);
+
+    // Side passenger bench (Safa Tempo signature!)
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.1, sideLen * 0.72), seatMat);
+    bench.position.set(s * (bodyW * 0.28), 0.68, 0.48);
+    bodyLean.add(bench);
+
+    // Roof support pillars
+    for (const pz of [-bodyLen * 0.5 + 0.62, 0.18, bodyLen * 0.5 - 0.14]) {
+      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, cabH - 0.88, 8), frameMat);
+      pil.position.set(s * (bodyW * 0.44), 0.94 + (cabH - 0.88) * 0.5, pz);
+      bodyLean.add(pil);
+    }
+  }
+
+  // Roof canopy (hard white/blue EV Safa Tempo roof vs arched yellow Tuk-Tuk canvas canopy)
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(bodyW * 0.96, 0.14, bodyLen * 0.88),
+    isTempo ? accentMat : accentMat
+  );
+  roof.position.set(0, cabH, 0.12);
+  roof.castShadow = true;
+  bodyLean.add(roof);
+
+  // Rear boarding step & hand-grab rails
+  const rearStep = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.65, 0.08, 0.28), chromeMat);
+  rearStep.position.set(0, 0.26, bodyLen * 0.5 + 0.12);
+  bodyLean.add(rearStep);
+
+  // Driver torso inside front cab
+  const riderTorso = new THREE.Group();
+  const driverBody = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.46, 10), jacketMat);
+  driverBody.position.set(0, 1.02, -bodyLen * 0.5 + 1.02);
+  const driverHead = new THREE.Mesh(
+    new THREE.SphereGeometry(0.13, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xc2875c, roughness: 0.7 })
+  );
+  driverHead.position.set(0, 1.35, -bodyLen * 0.5 + 1.02);
+  riderTorso.add(driverBody, driverHead);
+  bodyLean.add(riderTorso);
+
+  // Front steering fork + single centered front wheel (classic 3-wheeler!)
+  const steering = new THREE.Group();
+  steering.position.set(0, 0.34, -bodyLen * 0.5 + 0.22);
+  const frontWheel = createDetailedWheel(0.32, 0.18, rimMat, tireMat, caliperMat, false);
+  steering.add(frontWheel);
+  const fender = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.37, 0.22, 12, 1, true, -0.8, 1.6), primaryMat);
+  fender.rotation.z = Math.PI / 2;
+  steering.add(fender);
+  bodyLean.add(steering);
+
+  // Dual rear wheels
+  const rearWheel = new THREE.Group();
+  rearWheel.position.set(0, 0.34, bodyLen * 0.5 - 0.52);
+  for (const s of [-1, 1]) {
+    const rw = createDetailedWheel(0.33, 0.2, rimMat, tireMat, caliperMat, false);
+    rw.position.x = s * (bodyW * 0.48);
+    rearWheel.add(rw);
+  }
+  bodyLean.add(rearWheel);
+
+  // Headlight(s) & taillights
+  const hlGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.08, 12);
+  hlGeo.rotateX(Math.PI / 2);
+  if (isTempo) {
+    for (const s of [-0.36, 0.36]) {
+      const hl = new THREE.Mesh(hlGeo, headlightMat);
+      hl.position.set(s, 0.74, -bodyLen * 0.5 - 0.03);
+      bodyLean.add(hl);
+    }
+  } else {
+    const hl = new THREE.Mesh(hlGeo, headlightMat);
+    hl.position.set(0, 0.76, -bodyLen * 0.5 - 0.03);
+    bodyLean.add(hl);
+  }
+  for (const s of [-0.46, 0.46]) {
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.06), tailLightMat);
+    tl.position.set(s, 0.62, bodyLen * 0.5 + 0.02);
+    bodyLean.add(tl);
+  }
+
+  const headlightBeam = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.2, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xfff0c8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  headlightBeam.rotation.x = -Math.PI / 2;
+  headlightBeam.position.set(0, 0.08, -bodyLen * 0.5 - 6.2);
+  bodyLean.add(headlightBeam);
+
+  const nitroFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.14, 0.65, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  nitroFlame.rotation.x = Math.PI / 2;
+  nitroFlame.position.set(0, 0.34, bodyLen * 0.5 + 0.35);
+  nitroFlame.scale.set(0.01, 0.01, 0.01);
+  const turboFlame = nitroFlame.clone();
+  bodyLean.add(nitroFlame, turboFlame);
+
+  const shadowMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(bodyW + 0.9, bodyLen + 0.9),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.72, depthWrite: false })
+  );
+  shadowMesh.rotation.x = -Math.PI / 2;
+  shadowMesh.position.y = 0.03;
+  root.add(shadowMesh);
+
+  return {
+    root,
+    bodyLean,
+    frontWheel,
+    rearWheel,
+    steering,
+    tailLightMat,
+    headlightMat,
+    headlightBeam,
+    nitroFlame,
+    turboFlame,
+    riderTorso,
+    primaryMat,
+    accentMat,
+    frameMat,
+    rimMat,
+    visorMat,
+    helmetMat,
+    jacketMat,
+    shadowMesh,
+    updateDash: () => {},
+    applyLivery: (next: BikeLivery) => {
+      if (isGhost) return;
+      primaryMat.color.set(next.primaryColor);
+      accentMat.color.set(next.accentColor);
+      frameMat.color.set(next.frameColor);
+      rimMat.color.set(next.rimColor);
+    },
+  };
+}
+
+/** Realistic Himalayan Mountain Bicycle (MTB Cycle) with tubular diamond frame, spoked wheels & cyclist */
+function buildBicycleVehicle(
+  spec: BikeSpec,
+  shadowTex: THREE.CanvasTexture,
+  opts: BuildVehicleOpts = {}
+): BikeRig {
+  const isGhost = Boolean(opts.isGhost);
+  const liv: BikeLivery = opts.livery ?? {
+    primaryColor: spec.primaryColor,
+    accentColor: spec.accentColor,
+    frameColor: spec.frameColor,
+    rimColor: '#c0c7d1',
+    decalStyle: 'minimal',
+    finish: 'matte',
+    visorTint: 'clear',
+    numberPlate: 'MTB',
+    exhaustStyle: 'stock',
+    panniers: false,
+    suspensionStiffness: 0.78,
+    finalDrive: 0.85,
+  };
+
+  const root = new THREE.Group();
+  const bodyLean = new THREE.Group();
+  root.add(bodyLean);
+
+  const primaryMat = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(liv.primaryColor),
+    roughness: 0.34,
+    metalness: 0.45,
+    clearcoat: 0.45,
+    transparent: isGhost,
+    opacity: isGhost ? 0.45 : 1,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(liv.accentColor), roughness: 0.4 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(liv.frameColor), roughness: 0.45, metalness: 0.75 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(liv.rimColor), roughness: 0.25, metalness: 0.88 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.92 });
+  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff0cc, emissiveIntensity: 1.2 });
+  const tailLightMat = new THREE.MeshStandardMaterial({ color: 0xd9241c, emissive: 0xff2218, emissiveIntensity: 0.9 });
+  const visorMat = new THREE.MeshPhysicalMaterial({ color: 0x1e293b, roughness: 0.2, metalness: 0.7, clearcoat: 0.6 });
+  const helmetMat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(liv.accentColor), roughness: 0.32, clearcoat: 0.5 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.75 });
+
+  const makeSpokedWheel = () => {
+    const wg = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.042, 8, 24), tireMat);
+    tire.rotation.y = Math.PI / 2;
+    tire.castShadow = true;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.018, 6, 22), rimMat);
+    rim.rotation.y = Math.PI / 2;
+    wg.add(tire, rim);
+    const spokeGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.64, 4);
+    for (let i = 0; i < 6; i++) {
+      const sp = new THREE.Mesh(spokeGeo, rimMat);
+      sp.rotation.x = (i / 6) * Math.PI;
+      wg.add(sp);
+    }
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.11, 8), frameMat);
+    hub.rotation.z = Math.PI / 2;
+    wg.add(hub);
+    return wg;
+  };
+
+  // Helper tube between two 3D points
+  const addTube = (p1: THREE.Vector3, p2: THREE.Vector3, r: number, mat: THREE.Material, parent: THREE.Object3D) => {
+    const dir = new THREE.Vector3().subVectors(p2, p1);
+    const len = dir.length();
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 8), mat);
+    tube.position.copy(p1).add(p2).multiplyScalar(0.5);
+    tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    tube.castShadow = true;
+    parent.add(tube);
+  };
+
+  // Diamond MTB frame geometry
+  const bb = new THREE.Vector3(0, 0.36, 0.06);
+  const seatTop = new THREE.Vector3(0, 0.92, 0.24);
+  const headTop = new THREE.Vector3(0, 0.98, -0.54);
+  const headBot = new THREE.Vector3(0, 0.82, -0.58);
+  const rearAxleL = new THREE.Vector3(-0.06, 0.38, 0.68);
+  const rearAxleR = new THREE.Vector3(0.06, 0.38, 0.68);
+
+  addTube(bb, seatTop, 0.024, primaryMat, bodyLean);
+  addTube(seatTop, headTop, 0.022, primaryMat, bodyLean);
+  addTube(bb, headBot, 0.028, primaryMat, bodyLean);
+  addTube(headBot, headTop, 0.028, frameMat, bodyLean);
+  addTube(bb, rearAxleL, 0.015, frameMat, bodyLean);
+  addTube(bb, rearAxleR, 0.015, frameMat, bodyLean);
+  addTube(seatTop, rearAxleL, 0.014, primaryMat, bodyLean);
+  addTube(seatTop, rearAxleR, 0.014, primaryMat, bodyLean);
+
+  // Saddle & crankset
+  const saddle = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.05, 0.28), frameMat);
+  saddle.position.set(0, 1.02, 0.27);
+  const chainring = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.025, 14), rimMat);
+  chainring.rotation.z = Math.PI / 2;
+  chainring.position.set(0.05, 0.36, 0.06);
+  bodyLean.add(saddle, chainring);
+
+  // Steering front fork + MTB flat handlebars + bell & LED lamp
+  const steering = new THREE.Group();
+  steering.position.set(0, 0.92, -0.56);
+  addTube(new THREE.Vector3(-0.06, 0.04, 0), new THREE.Vector3(-0.06, -0.54, -0.14), 0.02, frameMat, steering);
+  addTube(new THREE.Vector3(0.06, 0.04, 0), new THREE.Vector3(0.06, -0.54, -0.14), 0.02, frameMat, steering);
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.74, 8), frameMat);
+  bar.rotation.z = Math.PI / 2;
+  bar.position.set(0, 0.14, 0.02);
+  steering.add(bar);
+  // Brass bicycle bell on right handlebar!
+  const bell = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), accentMat);
+  bell.position.set(0.18, 0.17, 0.02);
+  steering.add(bell);
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.07), headlightMat);
+  lamp.position.set(0, 0.12, -0.05);
+  steering.add(lamp);
+
+  const frontWheel = makeSpokedWheel();
+  frontWheel.position.set(0, -0.54, -0.14);
+  steering.add(frontWheel);
+  bodyLean.add(steering);
+
+  const rearWheel = makeSpokedWheel();
+  rearWheel.position.set(0, 0.38, 0.68);
+  bodyLean.add(rearWheel);
+
+  const tailLight = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.04), tailLightMat);
+  tailLight.position.set(0, 0.96, 0.42);
+  bodyLean.add(tailLight);
+
+  // Realistic athletic cyclist in riding posture with cycling helmet & jersey
+  const riderTorso = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xc48b60, roughness: 0.68 });
+  const shortsMat = new THREE.MeshStandardMaterial({ color: 0x1a1d24, roughness: 0.85 });
+  const torsoMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.14, 0.5, 10), jacketMat);
+  torsoMesh.position.set(0, 1.32, 0.08);
+  torsoMesh.rotation.x = 0.56;
+  torsoMesh.castShadow = true;
+  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
+  headMesh.position.set(0, 1.64, -0.12);
+  const helmetMesh = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55), helmetMat);
+  helmetMesh.position.set(0, 1.67, -0.13);
+  helmetMesh.scale.set(0.95, 0.9, 1.2);
+  riderTorso.add(torsoMesh, headMesh, helmetMesh);
+
+  for (const s of [-1, 1]) {
+    addTube(new THREE.Vector3(s * 0.18, 1.46, -0.04), new THREE.Vector3(s * 0.31, 1.07, -0.52), 0.042, jacketMat, riderTorso);
+    addTube(new THREE.Vector3(s * 0.11, 1.06, 0.24), new THREE.Vector3(s * 0.11, 0.68, 0.04), 0.06, shortsMat, riderTorso);
+    addTube(new THREE.Vector3(s * 0.11, 0.68, 0.04), new THREE.Vector3(s * 0.1, 0.38, 0.08), 0.048, skinMat, riderTorso);
+  }
+  bodyLean.add(riderTorso);
+
+  const headlightBeam = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.8, 8),
+    new THREE.MeshBasicMaterial({
+      color: 0xfff0c8,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  headlightBeam.rotation.x = -Math.PI / 2;
+  headlightBeam.position.set(0, 0.06, -4.5);
+  bodyLean.add(headlightBeam);
+
+  const nitroFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.06, 0.25, 6),
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  nitroFlame.rotation.x = Math.PI / 2;
+  nitroFlame.position.set(0, 0.4, 1.0);
+  nitroFlame.scale.set(0.01, 0.01, 0.01);
+  const turboFlame = nitroFlame.clone();
+  bodyLean.add(nitroFlame, turboFlame);
+
+  const shadowMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.95, 2.2),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.65, depthWrite: false })
+  );
+  shadowMesh.rotation.x = -Math.PI / 2;
+  shadowMesh.position.y = 0.025;
+  root.add(shadowMesh);
+
+  return {
+    root,
+    bodyLean,
+    frontWheel,
+    rearWheel,
+    steering,
+    tailLightMat,
+    headlightMat,
+    headlightBeam,
+    nitroFlame,
+    turboFlame,
+    riderTorso,
+    primaryMat,
+    accentMat,
+    frameMat,
+    rimMat,
+    visorMat,
+    helmetMat,
+    jacketMat,
+    shadowMesh,
+    updateDash: () => {},
+    applyLivery: (next: BikeLivery) => {
+      if (isGhost) return;
+      primaryMat.color.set(next.primaryColor);
+      accentMat.color.set(next.accentColor);
+      frameMat.color.set(next.frameColor);
+      rimMat.color.set(next.rimColor);
+    },
+  };
+}
+
 export function buildPlayableVehicle(
   spec: BikeSpec,
   shadowTex: THREE.CanvasTexture,
   opts: BuildVehicleOpts = {}
 ): BikeRig {
+  if (spec.style === 'tempo' || spec.style === 'rickshaw') {
+    return buildThreeWheelerVehicle(spec, shadowTex, opts);
+  }
+  if (spec.style === 'cycle') {
+    return buildBicycleVehicle(spec, shadowTex, opts);
+  }
   if (spec.vehicleClass === 'heli') {
     return buildHelicopter(spec, shadowTex, opts);
   }
