@@ -25,6 +25,11 @@ import { animateNepalWildlife } from './nepalHeritage';
 import { animateNepalPeople, createNepalVillager, type AnimatedVillager } from './nepalPeople';
 import { animateHimalayanBirds } from './himalayanBirds';
 import type { MusicTrack } from './audio';
+import {
+  OPEN_WORLD_MISSIONS,
+  type ActiveMissionSnapshot,
+  type OpenWorldMissionTemplate,
+} from './openWorldMissions';
 import { buildNepaliTraffic, type TrafficVehicleRig } from './trafficBuilder';
 import {
   buildPoliceCruiser,
@@ -162,6 +167,17 @@ export interface HudSnapshot {
   onFoot: boolean;
   nearParkedVehicle: boolean;
   minimapPois: Array<{ x: number; y: number; kind: 'airport' | 'shop' | 'fuel' }>;
+  health: number;
+  armor: number;
+  stamina: number;
+  repXp: number;
+  respectLevel: number;
+  missionsCompleted: number;
+  wastedState: 'none' | 'wasted' | 'busted';
+  godMode: boolean;
+  lowGravity: boolean;
+  parachuteActive: boolean;
+  activeMission: ActiveMissionSnapshot | null;
 }
 
 interface RivalState {
@@ -387,6 +403,26 @@ export class RacingEngine {
   private walkerYaw = 0;
   private walkerSpeed = 0;
   private walkerAnimTime = 0;
+  private walkerAirY = 0;
+  private walkerVelY = 0;
+  private namasteTimer = 0;
+  private parachuteActive = false;
+  private parachuteMesh: THREE.Group | null = null;
+  private health = 100;
+  private armor = 50;
+  private stamina = 100;
+  private repXp = 0;
+  private respectLevel = 1;
+  private missionsCompleted = 0;
+  private wastedState: 'none' | 'wasted' | 'busted' = 'none';
+  private godMode = false;
+  private lowGravity = false;
+  private activeMission: {
+    tpl: OpenWorldMissionTemplate;
+    timeLeftSec: number;
+    targetPos: THREE.Vector3;
+  } | null = null;
+  private missionBeacon: THREE.Group | null = null;
   private walkerDisposables: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [];
   private lastDiscoveryName: string | null = null;
   private lastDiscoveryTimer = 0;
@@ -948,6 +984,7 @@ export class RacingEngine {
     this.policeUnits.forEach((p) => this.scene.remove(p.rig.root));
     this.policeUnits = [];
     this.clearWalkerRig();
+    this.clearMissionBeacon();
 
     this.track = buildTrack(
       this.stage,
@@ -1354,8 +1391,247 @@ export class RacingEngine {
     }
   }
 
+  private clearMissionBeacon() {
+    if (this.missionBeacon) {
+      this.scene.remove(this.missionBeacon);
+      this.missionBeacon = null;
+    }
+  }
+
+  private ensureParachuteMesh() {
+    if (this.parachuteMesh) return this.parachuteMesh;
+    const g = new THREE.Group();
+    const domeGeo = new THREE.SphereGeometry(2.3, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.48);
+    const domeMat = new THREE.MeshStandardMaterial({
+      color: 0xe6392e,
+      emissive: 0x3b0b08,
+      roughness: 0.65,
+      side: THREE.DoubleSide,
+    });
+    const dome = new THREE.Mesh(domeGeo, domeMat);
+    dome.position.y = 4.2;
+    g.add(dome);
+    const stripeGeo = new THREE.SphereGeometry(2.33, 14, 10, 0, Math.PI * 0.5, 0, Math.PI * 0.48);
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf0b43b, side: THREE.DoubleSide });
+    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+    stripe.position.y = 4.2;
+    g.add(stripe);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0xf8fafc });
+    for (let i = 0; i < 4; i++) {
+      const ang = (i / 4) * Math.PI * 2 + 0.4;
+      const pts = [
+        new THREE.Vector3(0, 1.35, 0),
+        new THREE.Vector3(Math.cos(ang) * 2.1, 4.15, Math.sin(ang) * 2.1),
+      ];
+      g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+    }
+    this.parachuteMesh = g;
+    return g;
+  }
+
+  private applyDamage(amount: number) {
+    if (this.godMode || this.wastedState !== 'none' || this.phase !== 'racing') return;
+    let remaining = amount;
+    if (this.armor > 0) {
+      const absorbed = Math.min(this.armor, remaining * 0.72);
+      this.armor = Math.max(0, this.armor - absorbed);
+      remaining -= absorbed;
+    }
+    this.health = Math.max(0, this.health - remaining);
+    if (this.health <= 0) {
+      this.wastedState = 'wasted';
+      this.playerSpeed = 0;
+      this.walkerSpeed = 0;
+      this.audio.speakBilingual(
+        'Wasted! Calling emergency rescue.',
+        'घाइते हुनुभयो! अस्पताल पठाइँदैछ।',
+        1000
+      );
+      this.emitHud();
+    }
+  }
+
+  public startOpenWorldMission(missionId: string) {
+    if (!this.track || this.phase !== 'racing') return;
+    const tpl = OPEN_WORLD_MISSIONS.find((m) => m.id === missionId);
+    if (!tpl) return;
+    if (!this.freeRoam) {
+      this.freeRoam = true;
+      if (this.playerRig) {
+        this.freePos.copy(this.playerRig.root.position);
+        this.freeYaw = this.playerRig.root.rotation.y;
+      }
+      this.rivals.forEach((r) => {
+        r.rig.root.visible = false;
+      });
+    }
+    this.clearMissionBeacon();
+    // Pick a crisp scenic waypoint offset around the valley/airport/highway
+    const angle = Math.random() * Math.PI * 2;
+    const dist = tpl.type === 'sky' ? 280 : tpl.type === 'radar' ? 230 : 185;
+    const tx = THREE.MathUtils.clamp(
+      (this.onFoot ? this.walkerPos.x : this.freePos.x) + Math.cos(angle) * dist,
+      -900,
+      900
+    );
+    const tz = THREE.MathUtils.clamp(
+      (this.onFoot ? this.walkerPos.z : this.freePos.z) + Math.sin(angle) * dist,
+      -900,
+      900
+    );
+    const ty = this.track.groundHeightAt(tx, tz);
+    this.activeMission = {
+      tpl,
+      timeLeftSec: tpl.durationSec,
+      targetPos: new THREE.Vector3(tx, ty, tz),
+    };
+    if (tpl.type === 'escape') {
+      this.wantedLevel = Math.max(2, this.wantedLevel);
+    } else {
+      const beacon = new THREE.Group();
+      const beamColor = tpl.type === 'sky' ? 0x38bdf8 : tpl.type === 'radar' ? 0xf97316 : 0xfacc15;
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.2, 5.5, 95, 16, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: beamColor,
+          transparent: true,
+          opacity: 0.34,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      beam.position.y = 47.5;
+      beacon.add(beam);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(6.8, 0.55, 10, 28),
+        new THREE.MeshStandardMaterial({
+          color: beamColor,
+          emissive: beamColor,
+          emissiveIntensity: 1.6,
+        })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = tpl.minAltM ? tpl.minAltM : 1.4;
+      beacon.add(ring);
+      beacon.position.set(tx, ty, tz);
+      this.scene.add(beacon);
+      this.missionBeacon = beacon;
+    }
+    this.audio.unlock();
+    this.audio.playSectorChime(true);
+    this.audio.speakBilingual(
+      `Contract started: ${tpl.title}.`,
+      `नयाँ मिसन सुरु भयो: ${tpl.title}।`,
+      400
+    );
+    this.emitHud();
+  }
+
+  public cancelMission() {
+    this.activeMission = null;
+    this.clearMissionBeacon();
+    this.emitHud();
+  }
+
+  public restoreVitals(kind: 'medkit' | 'armor' | 'repair' | 'all') {
+    if (kind === 'medkit' || kind === 'all') {
+      this.health = 100;
+      this.stamina = 100;
+    }
+    if (kind === 'armor' || kind === 'all') {
+      this.armor = 100;
+    }
+    if (kind === 'repair' || kind === 'all') {
+      this.playerNitro = this.getEffectiveStats().nitroMax;
+      this.playerTurbo = 100;
+      this.hitFlash = 0;
+    }
+    this.wastedState = 'none';
+    this.audio.unlock();
+    this.audio.playShopBell();
+    this.emitHud();
+  }
+
+  public setGodMode(on: boolean) {
+    this.godMode = on;
+    if (on) {
+      this.health = 100;
+      this.armor = 100;
+      this.stamina = 100;
+      this.wastedState = 'none';
+    }
+    this.emitHud();
+  }
+
+  public setLowGravity(on: boolean) {
+    this.lowGravity = on;
+    this.emitHud();
+  }
+
+  public adjustWantedLevel(delta: number) {
+    this.wantedLevel = THREE.MathUtils.clamp(this.wantedLevel + delta, 0, 5);
+    if (this.wantedLevel === 0) this.wastedState = 'none';
+    this.emitHud();
+  }
+
+  public triggerNamasteEmote() {
+    if (!this.onFoot) {
+      this.audio.speakBilingual('Namaste!', 'नमस्ते!', 1200);
+      return;
+    }
+    this.namasteTimer = 1.65;
+    this.audio.unlock();
+    this.audio.speakBilingual('Namaste! Welcome to Nepal.', 'नमस्ते! नेपालमा स्वागत छ।', 900);
+    this.emitHud();
+  }
+
+  public respawnAtHospital() {
+    this.wastedState = 'none';
+    this.health = 100;
+    this.stamina = 100;
+    this.wantedLevel = 0;
+    this.fineTotalCr = Math.max(0, this.fineTotalCr - 100);
+    this.playerSpeed = 0;
+    this.walkerSpeed = 0;
+    if (this.track && this.freeRoam) {
+      this.freePos.copy(this.track.airport.helipadSpawn);
+      this.freeAltAgl = 0;
+      if (this.onFoot) {
+        this.walkerPos.copy(this.freePos);
+        this.walkerAirY = 0;
+        this.walkerVelY = 0;
+        this.parachuteActive = false;
+      }
+    }
+    this.audio.playSectorChime(true);
+    this.audio.speakBilingual(
+      'Discharged from hospital. Ready to roll!',
+      'अस्पतालबाट डिस्चार्ज भयो!',
+      800
+    );
+    this.emitHud();
+  }
+
+  public summonVehicleNow(bike: BikeSpec, livery?: BikeLivery, upgrades?: BikeUpgrades) {
+    if (this.onFoot) {
+      if (this.track) {
+        this.freePos.set(
+          this.walkerPos.x,
+          this.track.groundHeightAt(this.walkerPos.x, this.walkerPos.z),
+          this.walkerPos.z
+        );
+        this.freeYaw = this.walkerYaw;
+      }
+      this.clearWalkerRig();
+    }
+    this.switchVehicleLive(bike, livery, upgrades);
+  }
+
   private clearWalkerRig() {
     if (this.walkerRig) {
+      if (this.parachuteMesh && this.parachuteMesh.parent === this.walkerRig.root) {
+        this.walkerRig.root.remove(this.parachuteMesh);
+      }
       this.scene.remove(this.walkerRig.root);
       this.walkerRig = null;
     }
@@ -1365,15 +1641,21 @@ export class RacingEngine {
     this.walkerDisposables = [];
     this.onFoot = false;
     this.walkerSpeed = 0;
+    this.walkerAirY = 0;
+    this.walkerVelY = 0;
+    this.parachuteActive = false;
+    this.namasteTimer = 0;
   }
 
   public toggleOnFoot() {
     if (this.phase !== 'racing' || !this.track || !this.playerRig) return;
     if (!this.onFoot) {
-      if (this.freeAltAgl > 2.2 || this.playerAirY > 1.5) {
+      const airAlt = this.freeAltAgl + this.playerAirY;
+      const skydiveEject = airAlt >= 10 && this.freeRoam;
+      if (!skydiveEject && airAlt > 2.2) {
         this.audio.speakBilingual(
-          'Land first before stepping out!',
-          'बाहिर निस्कन पहिले अवतरण गर्नुहोस्!',
+          'Climb higher to parachute or land first!',
+          'प्यारासुटको लागि माथि उड्नुहोस् वा अवतरण गर्नुहोस्!',
           2200
         );
         return;
@@ -1406,16 +1688,33 @@ export class RacingEngine {
         this.walkerDisposables,
         'walk'
       );
+      const airAltNow = this.freeAltAgl + this.playerAirY;
+      const isSkydiving = airAltNow >= 10 && this.freeRoam;
       this.walkerRig.root.scale.setScalar(1.12);
-      this.walkerRig.root.position.copy(this.walkerPos);
+      if (isSkydiving) {
+        this.walkerPos.set(this.freePos.x, this.freePos.y, this.freePos.z);
+        this.walkerAirY = airAltNow;
+        this.walkerVelY = -4.2;
+        this.parachuteActive = true;
+        this.walkerRig.root.add(this.ensureParachuteMesh());
+      } else {
+        this.walkerAirY = 0;
+        this.walkerVelY = 0;
+        this.parachuteActive = false;
+      }
+      this.walkerRig.root.position.set(
+        this.walkerPos.x,
+        this.walkerPos.y + this.walkerAirY,
+        this.walkerPos.z
+      );
       this.walkerRig.root.rotation.y = this.walkerYaw;
       this.scene.add(this.walkerRig.root);
       this.onFoot = true;
       this.audio.unlock();
       this.audio.playVehicleSwitch(this.bike.vehicleClass ?? 'bike');
       this.audio.speakBilingual(
-        'On foot! Explore Nepal freely.',
-        'पैदल यात्रा सुरु! नेपाल घुम्नुहोस्।',
+        isSkydiving ? 'Parachute deployed! Steer to land safely.' : 'On foot! Explore Nepal freely.',
+        isSkydiving ? 'प्यारासुट खुल्यो! सुरक्षित अवतरण गर्नुहोस्।' : 'पैदल यात्रा सुरु! नेपाल घुम्नुहोस्।',
         1800
       );
       this.emitHud();
@@ -2217,10 +2516,105 @@ export class RacingEngine {
     }
     if (this.yakWarnCooldown > 0) this.yakWarnCooldown -= dt;
 
+    if (this.wastedState !== 'none') {
+      this.playerSpeed = 0;
+      this.walkerSpeed = 0;
+      this.audio.updateEngine(0, 1, false, false, 0, 0, this.wetness, 0, this.getCurrentElevationM());
+      return;
+    }
+
+    // Update active Open-World GTA-style Contract / Mission Beacon & Timer
+    if (this.phase === 'racing' && this.activeMission) {
+      this.activeMission.timeLeftSec -= simDt;
+      if (this.missionBeacon) {
+        this.missionBeacon.rotation.y += simDt * 1.4;
+      }
+      const pRef = this.onFoot && this.walkerRig ? this.walkerPos : this.freePos;
+      const distM = Math.hypot(
+        pRef.x - this.activeMission.targetPos.x,
+        pRef.z - this.activeMission.targetPos.z
+      );
+      const speedNowKmh = this.onFoot ? Math.abs(this.walkerSpeed) * 3.6 : this.playerSpeed * 3.6;
+      const altNow = this.onFoot ? this.walkerAirY : this.freeAltAgl + this.playerAirY;
+      let done = false;
+      if (this.activeMission.tpl.type === 'escape') {
+        if (this.activeMission.timeLeftSec <= 0 && this.health > 0) done = true;
+      } else if (distM < (this.activeMission.tpl.type === 'sky' ? 58 : 34)) {
+        const speedOk =
+          !this.activeMission.tpl.minSpeedKmh || speedNowKmh >= this.activeMission.tpl.minSpeedKmh;
+        const altOk =
+          !this.activeMission.tpl.minAltM || altNow >= this.activeMission.tpl.minAltM;
+        if (speedOk && altOk) done = true;
+      }
+      if (done) {
+        const finishedTpl = this.activeMission.tpl;
+        this.creditsEarned += finishedTpl.rewardCr;
+        this.repXp += finishedTpl.repReward;
+        this.respectLevel = 1 + Math.floor(this.repXp / 250);
+        this.missionsCompleted += 1;
+        this.activeMission = null;
+        this.clearMissionBeacon();
+        this.audio.playCrowdCheer();
+        this.audio.playSectorChime(true);
+        this.audio.speakBilingual(
+          `Mission passed! Plus ${finishedTpl.rewardCr} credits.`,
+          `मिसन सफल! ${finishedTpl.rewardCr} क्रेडिट प्राप्त।`,
+          900
+        );
+        this.emitHud();
+      } else if (this.activeMission.timeLeftSec <= 0) {
+        this.activeMission = null;
+        this.clearMissionBeacon();
+        this.audio.speakBilingual('Mission time expired.', 'मिसनको समय सकियो।', 900);
+        this.emitHud();
+      }
+    }
+
     if (this.phase === 'racing' && this.onFoot && this.walkerRig) {
       this.raceTimeSec += simDt;
-      const sprint = this.held.nitro || this.touchHeld.nitro;
-      const targetSpd = throttle ? (sprint ? 13.5 : 7.6) : brake ? -4.2 : 0;
+      const sprintInput = this.held.nitro || this.touchHeld.nitro;
+      const canSprint = sprintInput && this.stamina > 4 && throttle && !this.parachuteActive;
+      if (canSprint) {
+        this.stamina = Math.max(0, this.stamina - 22 * simDt);
+      } else if (this.walkerAirY <= 0.05) {
+        this.stamina = Math.min(100, this.stamina + 16 * simDt);
+      }
+      // On-foot jump with Space key when grounded
+      if (sprintInput && !brake && !throttle && this.walkerAirY <= 0.02 && !this.parachuteActive) {
+        this.walkerVelY = this.lowGravity ? 11.5 : 8.4;
+      }
+      // Parachute & gravity physics
+      if (this.parachuteActive) {
+        this.walkerVelY = -4.2;
+        this.walkerAirY = Math.max(0, this.walkerAirY + this.walkerVelY * simDt);
+        if (this.walkerAirY <= 0.05) {
+          this.walkerAirY = 0;
+          this.walkerVelY = 0;
+          this.parachuteActive = false;
+          if (this.parachuteMesh && this.parachuteMesh.parent === this.walkerRig.root) {
+            this.walkerRig.root.remove(this.parachuteMesh);
+          }
+          this.audio.playSectorChime(true);
+          this.audio.speakBilingual('Safe parachute landing!', 'सुरक्षित अवतरण!', 1200);
+        }
+      } else if (this.walkerAirY > 0 || this.walkerVelY > 0) {
+        const grav = this.lowGravity ? 9.5 : 24;
+        this.walkerVelY -= grav * simDt;
+        this.walkerAirY = Math.max(0, this.walkerAirY + this.walkerVelY * simDt);
+        if (this.walkerAirY <= 0) this.walkerVelY = 0;
+      }
+
+      const targetSpd = this.parachuteActive
+        ? throttle
+          ? 16.5
+          : 7.5
+        : throttle
+        ? canSprint
+          ? 13.5
+          : 7.6
+        : brake
+        ? -4.2
+        : 0;
       this.walkerSpeed = THREE.MathUtils.damp(this.walkerSpeed, targetSpd, 10, simDt);
       const steerInput = (right ? 1 : 0) - (left ? 1 : 0);
       this.walkerYaw -= steerInput * 2.55 * simDt;
@@ -2237,23 +2631,35 @@ export class RacingEngine {
         1220
       );
       this.walkerPos.y = this.track.groundHeightAt(this.walkerPos.x, this.walkerPos.z);
-      this.walkerRig.root.position.copy(this.walkerPos);
+      this.walkerRig.root.position.set(
+        this.walkerPos.x,
+        this.walkerPos.y + this.walkerAirY,
+        this.walkerPos.z
+      );
       // Note: nepalPeople mesh faces +Z by default, so rotate by PI to match fwd (-sin, -cos)
       this.walkerRig.root.rotation.y = this.walkerYaw + Math.PI;
-      const moveAmt = Math.abs(this.walkerSpeed);
-      if (moveAmt > 0.25) {
-        this.walkerAnimTime += simDt * (sprint ? 11.5 : 7.2);
-        const swing = Math.sin(this.walkerAnimTime) * Math.min(0.68, moveAmt * 0.085);
-        this.walkerRig.leftLeg.rotation.x = swing;
-        this.walkerRig.rightLeg.rotation.x = -swing;
-        this.walkerRig.leftArm.rotation.x = -swing * 0.8;
-        this.walkerRig.rightArm.rotation.x = swing * 0.8;
-        this.walkerRig.root.position.y += Math.abs(Math.sin(this.walkerAnimTime * 2)) * 0.05;
+      if (this.namasteTimer > 0) {
+        this.namasteTimer = Math.max(0, this.namasteTimer - dt);
+        this.walkerRig.leftArm.rotation.x = -1.65;
+        this.walkerRig.rightArm.rotation.x = -1.65;
       } else {
-        this.walkerRig.leftLeg.rotation.x *= 0.8;
-        this.walkerRig.rightLeg.rotation.x *= 0.8;
-        this.walkerRig.leftArm.rotation.x *= 0.8;
-        this.walkerRig.rightArm.rotation.x *= 0.8;
+        const moveAmt = Math.abs(this.walkerSpeed);
+        if (moveAmt > 0.25 && !this.parachuteActive) {
+          this.walkerAnimTime += simDt * (canSprint ? 11.5 : 7.2);
+          const swing = Math.sin(this.walkerAnimTime) * Math.min(0.68, moveAmt * 0.085);
+          this.walkerRig.leftLeg.rotation.x = swing;
+          this.walkerRig.rightLeg.rotation.x = -swing;
+          this.walkerRig.leftArm.rotation.x = -swing * 0.8;
+          this.walkerRig.rightArm.rotation.x = swing * 0.8;
+          if (this.walkerAirY <= 0.02) {
+            this.walkerRig.root.position.y += Math.abs(Math.sin(this.walkerAnimTime * 2)) * 0.05;
+          }
+        } else {
+          this.walkerRig.leftLeg.rotation.x *= 0.8;
+          this.walkerRig.rightLeg.rotation.x *= 0.8;
+          this.walkerRig.leftArm.rotation.x *= 0.8;
+          this.walkerRig.rightArm.rotation.x *= 0.8;
+        }
       }
       // Landmark discovery & coin pickup while exploring on foot
       for (const lm of this.track.landmarks) {
@@ -2267,6 +2673,8 @@ export class RacingEngine {
             lm.discovered = true;
             lm.beaconMesh.visible = false;
             this.creditsEarned += 150;
+            this.repXp += 60;
+            this.respectLevel = 1 + Math.floor(this.repXp / 250);
             this.lastDiscoveryName = lm.name;
             this.lastDiscoveryTimer = 4.2;
             this.audio.playCrowdCheer();
@@ -2683,7 +3091,7 @@ export class RacingEngine {
       }
 
       if (this.playerAirY > 0 || this.playerAirVel > 0) {
-        this.playerAirVel -= 26 * simDt;
+        this.playerAirVel -= (this.lowGravity ? 10 : 26) * simDt;
         this.playerAirY += this.playerAirVel * simDt;
         if (this.playerAirY <= 0) {
           this.playerAirY = 0;
@@ -2810,6 +3218,7 @@ export class RacingEngine {
               this.hitFlash = 0.9;
               this.audio.playImpact(0.9);
               this.emitSparks(this.playerRig.root.position, 22, 11);
+              this.applyDamage(18);
             }
           }
         }
@@ -3019,6 +3428,7 @@ export class RacingEngine {
           this.hitFlash = 0.95;
           this.audio.playImpact(1.0);
           this.emitSparks(this.playerRig.root.position, 24, 12);
+          this.applyDamage(24);
           this.issueCitation('collision');
         }
       }
@@ -3833,6 +4243,35 @@ export class RacingEngine {
         const nearParkedVehicle = this.onFoot
           ? Math.hypot(this.walkerPos.x - this.freePos.x, this.walkerPos.z - this.freePos.z) <= 18
           : false;
+        const activeMissionSnap: ActiveMissionSnapshot | null = this.activeMission && this.track
+          ? (() => {
+              const pRef = this.onFoot && this.walkerRig ? this.walkerPos : this.freePos;
+              const pp = this.track.projectToMinimap(
+                this.activeMission.targetPos.x,
+                this.activeMission.targetPos.z
+              );
+              return {
+                id: this.activeMission.tpl.id,
+                type: this.activeMission.tpl.type,
+                title: this.activeMission.tpl.title,
+                subtitle: this.activeMission.tpl.subtitle,
+                rewardCr: this.activeMission.tpl.rewardCr,
+                repReward: this.activeMission.tpl.repReward,
+                timeLeftSec: Math.max(0, Math.ceil(this.activeMission.timeLeftSec)),
+                distanceM: Math.round(
+                  Math.hypot(
+                    pRef.x - this.activeMission.targetPos.x,
+                    pRef.z - this.activeMission.targetPos.z
+                  )
+                ),
+                completed: false,
+                minSpeedKmh: this.activeMission.tpl.minSpeedKmh,
+                minAltM: this.activeMission.tpl.minAltM,
+                pinX: pp.x,
+                pinY: pp.y,
+              };
+            })()
+          : null;
         return {
           gpsLat: Number((baseLat + worldOffLat).toFixed(4)),
           gpsLng: Number((baseLng + worldOffLng).toFixed(4)),
@@ -3843,6 +4282,17 @@ export class RacingEngine {
           onFoot: this.onFoot,
           nearParkedVehicle,
           minimapPois,
+          health: Math.round(this.health),
+          armor: Math.round(this.armor),
+          stamina: Math.round(this.stamina),
+          repXp: this.repXp,
+          respectLevel: this.respectLevel,
+          missionsCompleted: this.missionsCompleted,
+          wastedState: this.wastedState,
+          godMode: this.godMode,
+          lowGravity: this.lowGravity,
+          parachuteActive: this.parachuteActive,
+          activeMission: activeMissionSnap,
         };
       })(),
     });
@@ -4011,6 +4461,9 @@ export class RacingEngine {
     }
     if (e.code === 'KeyU' && !e.repeat && this.phase === 'racing') {
       this.toggleOnFoot();
+    }
+    if (e.code === 'KeyJ' && !e.repeat && this.phase === 'racing') {
+      this.triggerNamasteEmote();
     }
     if (e.code === 'KeyC' && !e.repeat) {
       this.cycleCamera();

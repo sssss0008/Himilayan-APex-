@@ -17,6 +17,10 @@ interface LiveMiniMapProps {
   minimapPois: MinimapPoi[];
   onFoot?: boolean;
   isAircraft?: boolean;
+  missionPin?: { x: number; y: number } | null;
+  health?: number;
+  armor?: number;
+  stamina?: number;
   onExpandMap: () => void;
 }
 
@@ -46,6 +50,10 @@ export function LiveMiniMap({
   minimapPois,
   onFoot = false,
   isAircraft = false,
+  missionPin = null,
+  health = 100,
+  armor = 50,
+  stamina = 100,
   onExpandMap,
 }: LiveMiniMapProps) {
   const [layer, setLayer] = useState<MiniMapLayer>('hybrid');
@@ -241,6 +249,13 @@ export function LiveMiniMap({
                 strokeWidth="1"
               />
             ))}
+          {/* Active Open-World Mission Waypoint Pin */}
+          {missionPin && (
+            <g transform={`translate(${missionPin.x},${missionPin.y})`}>
+              <circle r="6.8" fill="rgba(250,204,21,0.28)" stroke="#facc15" strokeWidth="1.2" />
+              <circle r="2.8" fill="#facc15" stroke="#090d14" strokeWidth="0.9" />
+            </g>
+          )}
           {/* Live Heading Player Arrow on Route */}
           {playerDot && (
             <g transform={`translate(${playerDot.x},${playerDot.y}) rotate(${headingDeg})`}>
@@ -263,6 +278,19 @@ export function LiveMiniMap({
           className="pointer-events-none absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white shadow-[0_0_8px_rgba(255,255,255,0.9)]"
           style={{ backgroundColor: playerColor }}
         />
+      </div>
+
+      {/* GTA V-style Health / Armor / Stamina mini-bars */}
+      <div className="grid grid-cols-3 gap-0.5 bg-[#080c13] px-1 pt-1">
+        <div className="h-1.5 overflow-hidden rounded-[1px] bg-white/10" title={`Health ${Math.round(health)}%`}>
+          <div className="h-full bg-[#22c55e] transition-all" style={{ width: `${Math.max(0, Math.min(100, health))}%` }} />
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-[1px] bg-white/10" title={`Armor ${Math.round(armor)}%`}>
+          <div className="h-full bg-[#38bdf8] transition-all" style={{ width: `${Math.max(0, Math.min(100, armor))}%` }} />
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-[1px] bg-white/10" title={`Stamina ${Math.round(stamina)}%`}>
+          <div className="h-full bg-[#facc15] transition-all" style={{ width: `${Math.max(0, Math.min(100, stamina))}%` }} />
+        </div>
       </div>
 
       {/* Live GPS Coordinates Footer */}

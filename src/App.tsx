@@ -31,6 +31,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShoppingBag,
+  Smartphone,
   Star,
   Sun,
   Timer,
@@ -67,6 +68,7 @@ import { BikeGarageModal } from './components/BikeGarageModal';
 import { CloudLeaderboardModal } from './components/CloudLeaderboardModal';
 import { LiveMiniMap } from './components/LiveMiniMap';
 import { NepalMapModal } from './components/NepalMapModal';
+import { NepalPhoneModal } from './components/NepalPhoneModal';
 import { NepalTourModal } from './components/NepalTourModal';
 import { VehiclePreviewArt } from './components/VehiclePreviewArt';
 import { auth } from './lib/firebase';
@@ -228,6 +230,7 @@ export default function App() {
   const [musicTrack, setMusicTrack] = useState<MusicTrack>('off');
   const [hangarOpen, setHangarOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const [coinProgress, setCoinProgress] = useState<CoinProgressState>(loadCoinProgress);
   const [missionToast, setMissionToast] = useState<{
     level: number;
@@ -342,6 +345,17 @@ export default function App() {
     onFoot: false,
     nearParkedVehicle: false,
     minimapPois: [],
+    health: 100,
+    armor: 50,
+    stamina: 100,
+    repXp: 0,
+    respectLevel: 1,
+    missionsCompleted: 0,
+    wastedState: 'none',
+    godMode: false,
+    lowGravity: false,
+    parachuteActive: false,
+    activeMission: null,
   });
 
   // Award +150 CR into player garage whenever a new open-world landmark beacon is discovered
@@ -428,6 +442,18 @@ export default function App() {
     window.addEventListener('gmp-quota-exceeded', handler);
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
+
+  // Tab key toggles the GTA-style NepalPhone smartphone overlay while playing
+  useEffect(() => {
+    const onTab = (e: KeyboardEvent) => {
+      if (e.code === 'Tab' && hud.phase === 'racing') {
+        e.preventDefault();
+        setPhoneOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onTab);
+    return () => window.removeEventListener('keydown', onTab);
+  }, [hud.phase]);
 
   // Fetch live meteorological & elevation data for all 24 Nepal cities
   const fetchLiveWeather = useCallback(async (force = false) => {
@@ -1851,7 +1877,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => engineRef.current?.toggleOnFoot()}
-                    title="Step Out & Walk Anywhere (U)"
+                    title="Step Out & Walk Anywhere / Parachute Eject (U)"
                     className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
                       hud.onFoot
                         ? 'border-[#4ade80] bg-[#10301c]/92 text-[#86efac]'
@@ -1860,6 +1886,19 @@ export default function App() {
                   >
                     <Footprints className="h-3.5 w-3.5" />
                     {hud.onFoot ? 'Drive (U)' : 'Walk (U)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPhoneOpen((o) => !o)}
+                    title="Open NepalPhone Open-World Jobs, Services & Cheats (Tab)"
+                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
+                      phoneOpen
+                        ? 'border-[#f0b43b] bg-[#2a200d]/95 text-[#fde68a]'
+                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b]'
+                    }`}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    Phone
                   </button>
                   <button
                     type="button"
@@ -1956,6 +1995,37 @@ export default function App() {
             </div>
           )}
 
+          {/* Active Open-World Mission Tracker Banner & Parachute Status */}
+          {hud.phase === 'racing' && !hudHidden && (hud.activeMission || hud.parachuteActive) && (
+            <div className="pointer-events-none absolute left-1/2 top-16 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5">
+              {hud.activeMission && (
+                <div className="flex items-center gap-3 rounded-sm border border-[#facc15]/80 bg-[#1a1508]/92 px-4 py-1.5 shadow-[0_8px_24px_rgba(250,204,21,0.3)]">
+                  <div>
+                    <div className="text-[9px] font-black uppercase tracking-[0.16em] text-[#facc15]">
+                      Active Contract · +{hud.activeMission.rewardCr} CR
+                    </div>
+                    <div className="text-xs font-extrabold text-white">
+                      {hud.activeMission.title}
+                    </div>
+                  </div>
+                  <div className="border-l border-white/15 pl-3 text-right font-mono-num">
+                    <div className="text-xs font-black text-[#4ade80]">
+                      {hud.activeMission.timeLeftSec}s
+                    </div>
+                    <div className="text-[10px] font-bold text-[#9cd4ff]">
+                      {hud.activeMission.type === 'escape' ? 'ESCAPE' : `${hud.activeMission.distanceM}m`}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {hud.parachuteActive && (
+                <div className="rounded-sm border border-[#38bdf8] bg-[#0c2033]/92 px-3 py-1 text-[10px] font-black uppercase tracking-[0.16em] text-[#7dd3fc]">
+                  Parachute Deployed · Steer A/D to Land
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Countdown Center Display */}
           {hud.phase === 'countdown' && (
             <div className="absolute inset-0 flex items-center justify-center">
@@ -1981,6 +2051,14 @@ export default function App() {
                   hud.vehicleClass === 'heli' ||
                   hud.vehicleClass === 'jet'
                 }
+                missionPin={
+                  hud.activeMission
+                    ? { x: hud.activeMission.pinX, y: hud.activeMission.pinY }
+                    : null
+                }
+                health={hud.health}
+                armor={hud.armor}
+                stamina={hud.stamina}
                 onExpandMap={handleOpenMap}
               />
             ) : (
@@ -2953,6 +3031,108 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ============================ GTA V-STYLE WASTED / HOSPITAL RESPAWN ============================ */}
+      {hud.wastedState !== 'none' && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#1a0505]/82 p-4 text-center">
+          <div className="font-display text-6xl font-black italic tracking-[0.18em] text-[#ef4444] drop-shadow-[0_10px_28px_rgba(239,68,68,0.6)] sm:text-7xl">
+            {hud.wastedState === 'busted' ? 'BUSTED' : 'WASTED'}
+          </div>
+          <p className="mt-2 text-sm font-semibold text-white/80">
+            Emergency team dispatched — Bir Hospital / Regional Health Post
+          </p>
+          <button
+            type="button"
+            onClick={() => engineRef.current?.respawnAtHospital()}
+            className="mt-6 rounded-sm border border-[#f0b43b] bg-[#f0b43b] px-6 py-2.5 text-xs font-black uppercase tracking-[0.16em] text-[#141009] shadow-xl transition hover:bg-[#ffd066]"
+          >
+            Respawn at Hospital Helipad
+          </button>
+        </div>
+      )}
+
+      {/* ============================ GTA V-STYLE NEPALPHONE SMARTPHONE ============================ */}
+      <NepalPhoneModal
+        isOpen={phoneOpen && hud.phase === 'racing'}
+        onClose={() => setPhoneOpen(false)}
+        credits={garage.credits}
+        health={hud.health}
+        armor={hud.armor}
+        stamina={hud.stamina}
+        repXp={hud.repXp}
+        respectLevel={hud.respectLevel}
+        missionsCompleted={hud.missionsCompleted}
+        wantedLevel={hud.wantedLevel}
+        discoveredCount={hud.discoveredCount}
+        totalLandmarks={hud.totalLandmarks}
+        godMode={hud.godMode}
+        lowGravity={hud.lowGravity}
+        slowMo={hud.slowMo}
+        onFoot={hud.onFoot}
+        weatherOverride={weatherOverride}
+        musicTrack={musicTrack}
+        activeMission={hud.activeMission}
+        gpsLat={hud.gpsLat}
+        gpsLng={hud.gpsLng}
+        currentVehicleId={selectedBike.id}
+        onStartMission={(id) => {
+          engineRef.current?.startOpenWorldMission(id);
+          setPhoneOpen(false);
+        }}
+        onCancelMission={() => engineRef.current?.cancelMission()}
+        onServiceAction={(action) => {
+          if (action === 'walk') {
+            engineRef.current?.toggleOnFoot();
+            return;
+          }
+          if (action === 'namaste') {
+            engineRef.current?.triggerNamasteEmote();
+            return;
+          }
+          if (action === 'air-rescue') {
+            engineRef.current?.spawnAtAirport();
+            setPhoneOpen(false);
+            return;
+          }
+          const cost =
+            action === 'repair'
+              ? 100
+              : action === 'medkit'
+              ? 75
+              : action === 'armor'
+              ? 150
+              : hud.wantedLevel * 120;
+          if (garage.credits < cost) return;
+          setGarage((g) => {
+            const next = { ...g, credits: Math.max(0, g.credits - cost) };
+            saveGarage(next);
+            return next;
+          });
+          if (action === 'clear-wanted') {
+            engineRef.current?.payPoliceFine();
+          } else {
+            engineRef.current?.restoreVitals(action);
+          }
+        }}
+        onSummonVehicle={(bike) => {
+          setSelectedBike(bike);
+          engineRef.current?.summonVehicleNow(
+            bike,
+            garage.liveries[bike.id],
+            garage.upgrades[bike.id]
+          );
+          setPhoneOpen(false);
+        }}
+        onToggleGodMode={() => engineRef.current?.setGodMode(!hud.godMode)}
+        onToggleLowGravity={() => engineRef.current?.setLowGravity(!hud.lowGravity)}
+        onToggleSlowMo={() => engineRef.current?.toggleSlowMo()}
+        onAdjustWanted={(delta) => engineRef.current?.adjustWantedLevel(delta)}
+        onChangeWeather={handleChangeWeatherOverride}
+        onChangeMusic={(tr) => {
+          setMusicTrack(tr);
+          engineRef.current?.setMusicTrack(tr);
+        }}
+      />
     </div>
   );
 }
