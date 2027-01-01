@@ -28,6 +28,11 @@ import {
   buildNepalShop,
   REAL_NEPAL_SHOPS,
 } from './nepalVillageAndShops';
+import {
+  attachLiveMapTerrain,
+  type GroundMapMode,
+  type LiveMapTerrainHandle,
+} from './liveMapTerrain';
 
 export interface OpenWorldLandmark {
   id: string;
@@ -90,6 +95,8 @@ export interface BuiltTrack {
   shops: Array<{ id: string; name: string; subtitle: string; position: THREE.Vector3; kind: 'shop' | 'fuel' }>;
   birds: FlyingBird[];
   groundHeightAt: (x: number, z: number) => number;
+  setGroundMapMode: (mode: GroundMapMode) => void;
+  getGroundMapMode: () => GroundMapMode;
   minimapPath: string;
   projectToMinimap: (worldX: number, worldZ: number) => { x: number; y: number };
   dispose: () => void;
@@ -910,102 +917,35 @@ export function buildTrack(
   group.add(groundMesh);
   disposables.push(groundGeo, groundMat);
 
-  // Async stitch 5x5 real high-res ArcGIS satellite tiles (with subtle real highway lines overlay!)
-  // centered on the Nepal stage's actual GPS coordinates
+  // Attach LIVE 2048px ArcGIS satellite + real highway/place labels + OpenStreetMap ground map
+  // + real AWS Terrarium DEM elevation relief + satellite-color-matched instanced 3D forests!
   const originCity = CITY_BY_ID[stage.originId];
   const destCity = CITY_BY_ID[stage.destinationId];
-  if (originCity && destCity) {
-    const centerLat = (originCity.lat + destCity.lat) / 2;
-    const centerLng = (originCity.lng + destCity.lng) / 2;
-    const zoom = biome === 'himalaya' ? 14 : 15;
-    const n = 2 ** zoom;
-    const cxTile = Math.floor(((centerLng + 180) / 360) * n);
-    const latRad = (centerLat * Math.PI) / 180;
-    const cyTile = Math.floor(
-      ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
-    );
-    const satCanvas = document.createElement('canvas');
-    satCanvas.width = 1280;
-    satCanvas.height = 1280;
-    const sCtx = satCanvas.getContext('2d');
-    if (sCtx) {
-      // Paint realistic biome-toned base immediately so tiles blend seamlessly as they load
-      const baseTone =
-        regionProfile.zone === 'mustang-arid'
-          ? '#8b6e52'
-          : biome === 'himalaya'
-          ? '#6a6f75'
-          : biome === 'terai'
-          ? '#4b5f35'
-          : '#3f5238';
-      sCtx.fillStyle = baseTone;
-      sCtx.fillRect(0, 0, 1280, 1280);
-      for (let i = 0; i < 2400; i++) {
-        const px = Math.random() * 1280;
-        const py = Math.random() * 1280;
-        const rad = 8 + Math.random() * 30;
-        const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.065)';
-        sCtx.fillStyle = shade;
-        sCtx.beginPath();
-        sCtx.arc(px, py, rad, 0, Math.PI * 2);
-        sCtx.fill();
+  const centerLat = originCity && destCity ? (originCity.lat + destCity.lat) / 2 : 27.7172;
+  const centerLng = originCity && destCity ? (originCity.lng + destCity.lng) / 2 : 85.324;
+  const liveMapTerrain: LiveMapTerrainHandle = attachLiveMapTerrain({
+    group,
+    groundGeo,
+    groundMat,
+    centerLat,
+    centerLng,
+    biome,
+    maxAnisotropy,
+    worldSize: 2800,
+    baseGroundHeightAt: groundHeightAt,
+    roadClearCheck: (x: number, z: number) => {
+      if (isInsideAirportPad(x, z, 22)) return true;
+      const clearDistSq = (halfWidth + 20) ** 2;
+      for (let j = 0; j < roadPts.length; j++) {
+        const rp = roadPts[j];
+        const dx = x - rp.x;
+        const dz = z - rp.z;
+        if (dx * dx + dz * dz < clearDistSq) return true;
       }
-
-      let loadedCount = 0;
-      let disposedFlag = false;
-      disposables.push({
-        dispose: () => {
-          disposedFlag = true;
-        },
-      });
-      const satTex = new THREE.CanvasTexture(satCanvas);
-      satTex.colorSpace = THREE.SRGBColorSpace;
-      satTex.anisotropy = maxAnisotropy;
-      satTex.wrapS = THREE.ClampToEdgeWrapping;
-      satTex.wrapT = THREE.ClampToEdgeWrapping;
-      disposables.push(satTex);
-
-      for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -2; dx <= 2; dx++) {
-          const tx = cxTile + dx;
-          const ty = cyTile + dy;
-          const destX = (dx + 2) * 256;
-          const destY = (dy + 2) * 256;
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => {
-            if (disposedFlag) return;
-            sCtx.save();
-            // Subtle sunlit color grading so satellite Nepal terrain pops against the sky
-            sCtx.filter = 'contrast(1.12) saturate(1.16) brightness(1.06)';
-            sCtx.drawImage(img, destX, destY, 256, 256);
-            sCtx.restore();
-            loadedCount++;
-            satTex.needsUpdate = true;
-            if (loadedCount === 1) {
-              groundMat.map = satTex;
-              groundMat.needsUpdate = true;
-            }
-            // Gently drape real OSM/ArcGIS road vectors for the center 3x3 tiles
-            if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) {
-              const roadImg = new Image();
-              roadImg.crossOrigin = 'anonymous';
-              roadImg.onload = () => {
-                if (disposedFlag) return;
-                sCtx.save();
-                sCtx.globalAlpha = 0.42;
-                sCtx.drawImage(roadImg, destX, destY, 256, 256);
-                sCtx.restore();
-                satTex.needsUpdate = true;
-              };
-              roadImg.src = `/api/sat-road/${zoom}/${tx}/${ty}`;
-            }
-          };
-          img.src = `/api/sat-tile/${zoom}/${tx}/${ty}`;
-        }
-      }
-    }
-  }
+      return false;
+    },
+  });
+  disposables.push(liveMapTerrain);
 
   // Reflective Himalayan Lake / River plane (Phewa Lake, Kali Gandaki, Trishuli!)
   if (
@@ -2122,7 +2062,9 @@ export function buildTrack(
     airport,
     shops,
     birds,
-    groundHeightAt,
+    groundHeightAt: (x: number, z: number) => liveMapTerrain.sampleHeightAt(x, z),
+    setGroundMapMode: (m: GroundMapMode) => liveMapTerrain.setMode(m),
+    getGroundMapMode: () => liveMapTerrain.getMode(),
     minimapPath,
     projectToMinimap,
     dispose: () => {

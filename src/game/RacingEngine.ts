@@ -21,6 +21,7 @@ import { type BikeRig } from './bikeBuilder';
 import { buildPlayableVehicle } from './vehicleBuilder';
 import { createContactShadowTexture } from './textures';
 import { buildTrack, type BuiltTrack } from './trackSystem';
+import type { GroundMapMode } from './liveMapTerrain';
 import { animateNepalWildlife } from './nepalHeritage';
 import { animateNepalPeople, createNepalVillager, type AnimatedVillager } from './nepalPeople';
 import { animateHimalayanBirds } from './himalayanBirds';
@@ -178,6 +179,15 @@ export interface HudSnapshot {
   lowGravity: boolean;
   parachuteActive: boolean;
   activeMission: ActiveMissionSnapshot | null;
+  droneMode: boolean;
+  cruiseControl: boolean;
+  headlightsBoost: boolean;
+  collectiblesFound: number;
+  stuntBonusCount: number;
+  totalDistanceKm: number;
+  activeEmote: string | null;
+  plateText: string;
+  groundMapMode: GroundMapMode;
 }
 
 interface RivalState {
@@ -423,6 +433,27 @@ export class RacingEngine {
     targetPos: THREE.Vector3;
   } | null = null;
   private missionBeacon: THREE.Group | null = null;
+  private droneMode = false;
+  private droneAngle = 0;
+  private cruiseControl = false;
+  private cruiseSpeedTarget = 0;
+  private headlightsBoost = false;
+  private activeEmote: 'namaste' | 'salute' | 'victory' | 'dance' | 'wave' | null = null;
+  private collectiblesFound = 0;
+  private stuntBonusCount = 0;
+  private totalDistanceKm = 0;
+  private lastDistPos = new THREE.Vector3();
+  private hasLastDistPos = false;
+  private plateText = 'BA 01 CHA 8848';
+  private groundMapMode: GroundMapMode = 'hybrid';
+  private underglowHex = '';
+  private underglowMesh: THREE.Mesh | null = null;
+  private underglowLight: THREE.PointLight | null = null;
+  private avatarOutfit = { primaryHex: '#f1f5f9', secondaryHex: '#1e293b', accentHex: '#e6392e' };
+  private tuningBonus = { engine: 0, brakes: 0, turbo: 0, armor: 0, tires: 0 };
+  private flareEffects: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number; maxLife: number }> = [];
+  private relicMesh: THREE.Group | null = null;
+  private relicPos = new THREE.Vector3();
   private walkerDisposables: Array<THREE.BufferGeometry | THREE.Material | THREE.Texture> = [];
   private lastDiscoveryName: string | null = null;
   private lastDiscoveryTimer = 0;
@@ -751,15 +782,15 @@ export class RacingEngine {
     const susp = this.livery.suspensionStiffness ?? 1.0;
     return {
       topSpeedMs:
-        (((this.bike.topSpeedKmh + this.upgrades.engine * 8) / 3.6) * altBonus) *
+        (((this.bike.topSpeedKmh + (this.upgrades.engine + this.tuningBonus.engine) * 8) / 3.6) * altBonus) *
         (0.88 + drive * 0.12),
       accelMult:
-        (this.bike.acceleration + this.upgrades.engine * 0.08) *
+        (this.bike.acceleration + (this.upgrades.engine + this.tuningBonus.engine) * 0.08 + this.tuningBonus.turbo * 0.04) *
         (1.16 - drive * 0.16),
       handlingMult:
-        (this.bike.handling + this.upgrades.handling * 0.08) *
+        (this.bike.handling + (this.upgrades.handling + this.tuningBonus.tires) * 0.08 + this.tuningBonus.brakes * 0.03) *
         (0.86 + susp * 0.14),
-      nitroMax: this.bike.nitroCapacity + this.upgrades.nitro * 16,
+      nitroMax: this.bike.nitroCapacity + (this.upgrades.nitro + this.tuningBonus.turbo) * 16,
     };
   }
 
@@ -993,6 +1024,7 @@ export class RacingEngine {
       this.routeMetrics,
       this.shadowTexture
     );
+    this.track.setGroundMapMode(this.groundMapMode);
     this.scene.add(this.track.group);
     this.coinBaseY = this.track.coins.map((c) => c.mesh.position.y);
 
@@ -1452,9 +1484,13 @@ export class RacingEngine {
   }
 
   public startOpenWorldMission(missionId: string) {
-    if (!this.track || this.phase !== 'racing') return;
     const tpl = OPEN_WORLD_MISSIONS.find((m) => m.id === missionId);
     if (!tpl) return;
+    this.startCustomMission(tpl);
+  }
+
+  public startCustomMission(tpl: OpenWorldMissionTemplate) {
+    if (!this.track || this.phase !== 'racing') return;
     if (!this.freeRoam) {
       this.freeRoam = true;
       if (this.playerRig) {
@@ -1466,7 +1502,6 @@ export class RacingEngine {
       });
     }
     this.clearMissionBeacon();
-    // Pick a crisp scenic waypoint offset around the valley/airport/highway
     const angle = Math.random() * Math.PI * 2;
     const dist = tpl.type === 'sky' ? 280 : tpl.type === 'radar' ? 230 : 185;
     const tx = THREE.MathUtils.clamp(
@@ -1575,14 +1610,252 @@ export class RacingEngine {
   }
 
   public triggerNamasteEmote() {
-    if (!this.onFoot) {
-      this.audio.speakBilingual('Namaste!', 'नमस्ते!', 1200);
-      return;
-    }
-    this.namasteTimer = 1.65;
+    this.triggerEmote('namaste');
+  }
+
+  public triggerEmote(emote: 'namaste' | 'salute' | 'victory' | 'dance' | 'wave') {
+    this.activeEmote = emote;
+    this.namasteTimer = emote === 'dance' ? 3.2 : 1.75;
     this.audio.unlock();
-    this.audio.speakBilingual('Namaste! Welcome to Nepal.', 'नमस्ते! नेपालमा स्वागत छ।', 900);
+    if (emote === 'namaste') {
+      this.audio.speakBilingual('Namaste! Welcome to Nepal.', 'नमस्ते! नेपालमा स्वागत छ।', 900);
+    } else if (emote === 'victory') {
+      this.audio.playCrowdCheer();
+    } else {
+      this.audio.playSectorChime(true);
+    }
     this.emitHud();
+  }
+
+  public applyTuningVisuals(
+    paintHex: string,
+    underglowHex: string,
+    tuning: { engine: number; brakes: number; turbo: number; armor: number; tires: number },
+    plateText: string
+  ) {
+    this.tuningBonus = { ...tuning };
+    this.plateText = plateText || 'BA 01 CHA 8848';
+    this.underglowHex = underglowHex;
+    if (paintHex) {
+      this.livery = { ...this.livery, primaryColor: paintHex };
+      this.playerRig?.applyLivery(this.livery);
+    }
+    this.syncUnderglowMesh();
+    this.emitHud();
+  }
+
+  private syncUnderglowMesh() {
+    if (!this.playerRig) return;
+    if (this.underglowMesh && this.underglowMesh.parent) {
+      this.underglowMesh.parent.remove(this.underglowMesh);
+      this.underglowMesh.geometry.dispose();
+      (this.underglowMesh.material as THREE.Material).dispose();
+      this.underglowMesh = null;
+    }
+    if (this.underglowLight && this.underglowLight.parent) {
+      this.underglowLight.parent.remove(this.underglowLight);
+      this.underglowLight = null;
+    }
+    if (!this.underglowHex) return;
+    const color = new THREE.Color(this.underglowHex);
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.75, 3.2),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.48,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.06;
+    this.playerRig.root.add(glow);
+    this.underglowMesh = glow;
+    const light = new THREE.PointLight(color, 2.2, 9.5);
+    light.position.y = 0.35;
+    this.playerRig.root.add(light);
+    this.underglowLight = light;
+  }
+
+  public setAvatarOutfit(primaryHex: string, secondaryHex: string, accentHex: string) {
+    this.avatarOutfit = { primaryHex, secondaryHex, accentHex };
+    this.applyOutfitToWalker();
+    this.emitHud();
+  }
+
+  private applyOutfitToWalker() {
+    if (!this.walkerRig) return;
+    const pCol = new THREE.Color(this.avatarOutfit.primaryHex);
+    const sCol = new THREE.Color(this.avatarOutfit.secondaryHex);
+    const aCol = new THREE.Color(this.avatarOutfit.accentHex);
+    let idx = 0;
+    this.walkerRig.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        if (mat && mat.color) {
+          if (idx === 0 || idx === 1) mat.color.copy(pCol);
+          else if (idx === 2) mat.color.copy(aCol);
+          else if (idx >= 3 && idx <= 5) mat.color.copy(sCol);
+        }
+        idx++;
+      }
+    });
+  }
+
+  public toggleDroneMode() {
+    this.droneMode = !this.droneMode;
+    this.audio.playSectorChime(this.droneMode);
+    this.emitHud();
+  }
+
+  public toggleCruiseControl() {
+    this.cruiseControl = !this.cruiseControl;
+    this.cruiseSpeedTarget = this.cruiseControl ? Math.max(18, this.playerSpeed) : 0;
+    this.audio.playSectorChime(this.cruiseControl);
+    this.emitHud();
+  }
+
+  public toggleHeadlightsBoost() {
+    this.headlightsBoost = !this.headlightsBoost;
+    this.emitHud();
+  }
+
+  public launchSuperJump() {
+    if (this.onFoot) {
+      this.walkerVelY = this.lowGravity ? 20 : 14.5;
+      this.stuntBonusCount += 1;
+    } else {
+      this.playerAirY = Math.max(this.playerAirY, 0.25);
+      this.playerAirVel = this.lowGravity ? 18 : 13.5;
+      this.stuntBonusCount += 1;
+    }
+    this.audio.playSectorChime(true);
+    this.emitHud();
+  }
+
+  public triggerNitroDash() {
+    if (this.onFoot) {
+      this.walkerSpeed = 24;
+      this.stamina = Math.max(0, this.stamina - 15);
+    } else {
+      const boostCap = this.getEffectiveStats().topSpeedMs * (1.28 + this.tuningBonus.turbo * 0.04);
+      this.playerSpeed = Math.max(this.playerSpeed + 22, boostCap * 0.92);
+      this.playerTurbo = 100;
+      this.boostPadCooldown = 1.6;
+    }
+    this.audio.playSectorChime(true);
+    this.emitHud();
+  }
+
+  public dropAirFlare() {
+    const pos = this.onFoot && this.walkerRig ? this.walkerPos : this.freePos;
+    const p = this.playerRig?.root.position ?? pos;
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.45, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.95 })
+    );
+    mesh.position.set(p.x, p.y + 1.2, p.z);
+    this.scene.add(mesh);
+    this.flareEffects.push({
+      mesh,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 4, 24, (Math.random() - 0.5) * 4),
+      life: 0,
+      maxLife: 4.5,
+    });
+    this.audio.playSectorChime(true);
+    this.audio.speakBilingual('Signal flare launched!', 'सिग्नल फ्लेयर प्रक्षेपण गरियो!', 800);
+  }
+
+  public deploySmokeScreen() {
+    const p = this.onFoot && this.walkerRig ? this.walkerPos : (this.playerRig?.root.position ?? this.freePos);
+    for (let i = 0; i < 6; i++) {
+      const puff = new THREE.Mesh(
+        new THREE.SphereGeometry(1.1 + i * 0.25, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xcbd5e1, transparent: true, opacity: 0.45, depthWrite: false })
+      );
+      puff.position.set(
+        p.x + (Math.random() - 0.5) * 3.5,
+        p.y + 0.8 + i * 0.25,
+        p.z + (Math.random() - 0.5) * 3.5
+      );
+      this.scene.add(puff);
+      this.flareEffects.push({
+        mesh: puff,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 2.5, 2.2 + i * 0.35, (Math.random() - 0.5) * 2.5),
+        life: 0,
+        maxLife: 3.2,
+      });
+    }
+    this.wantedCooldown = Math.max(this.wantedCooldown, 2.2);
+    this.audio.playSectorChime(false);
+  }
+
+  public spawnGoldenRelicNearby() {
+    if (!this.track) return;
+    if (this.relicMesh) {
+      this.scene.remove(this.relicMesh);
+      this.relicMesh = null;
+    }
+    const base = this.onFoot && this.walkerRig ? this.walkerPos : (this.playerRig?.root.position ?? this.freePos);
+    const ang = Math.random() * Math.PI * 2;
+    const rx = THREE.MathUtils.clamp(base.x + Math.cos(ang) * 75, -900, 900);
+    const rz = THREE.MathUtils.clamp(base.z + Math.sin(ang) * 75, -900, 900);
+    const ry = this.track.groundHeightAt(rx, rz);
+    this.relicPos.set(rx, ry, rz);
+    const grp = new THREE.Group();
+    const orb = new THREE.Mesh(
+      new THREE.OctahedronGeometry(1.7, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 2.0,
+        metalness: 0.7,
+        roughness: 0.2,
+      })
+    );
+    orb.position.y = 2.4;
+    grp.add(orb);
+    const pillar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.9, 1.3, 45, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    pillar.position.y = 22.5;
+    grp.add(pillar);
+    grp.position.set(rx, ry, rz);
+    this.scene.add(grp);
+    this.relicMesh = grp;
+    this.audio.speakBilingual('Golden relic spotted nearby!', 'नजिकै सुनौलो अवशेष देखियो!', 900);
+    this.emitHud();
+  }
+
+  public capturePhotoDataUrl(): string | null {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      return this.renderer.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  public setGroundMapMode(mode: GroundMapMode) {
+    this.groundMapMode = mode;
+    this.track?.setGroundMapMode(mode);
+    this.audio.playSectorChime(true);
+    this.emitHud();
+  }
+
+  public cycleGroundMapMode() {
+    const next: GroundMapMode =
+      this.groundMapMode === 'hybrid' ? 'sat' : this.groundMapMode === 'sat' ? 'osm' : 'hybrid';
+    this.setGroundMapMode(next);
   }
 
   public respawnAtHospital() {
@@ -1708,6 +1981,7 @@ export class RacingEngine {
         this.walkerPos.z
       );
       this.walkerRig.root.rotation.y = this.walkerYaw;
+      this.applyOutfitToWalker();
       this.scene.add(this.walkerRig.root);
       this.onFoot = true;
       this.audio.unlock();
@@ -1798,6 +2072,7 @@ export class RacingEngine {
       livery: this.livery,
     });
     this.scene.add(this.playerRig.root);
+    this.syncUnderglowMesh();
     this.takeoffMode = 'auto';
     if (this.freeRoam && this.track) {
       const vCls = this.bike.vehicleClass ?? 'bike';
@@ -2298,7 +2573,7 @@ export class RacingEngine {
       this.playerRig.shadowMesh.position.y = 0.04 - this.freeAltAgl;
       this.playerRig.shadowMesh.scale.setScalar(Math.max(0.28, 1 - this.freeAltAgl * 0.012));
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
-      beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      beamMat.opacity = this.headlightsBoost ? 0.52 : !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
       this.playerRig.riderTorso.visible =
         this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
     } else {
@@ -2323,7 +2598,7 @@ export class RacingEngine {
       this.playerRig.shadowMesh.scale.setScalar(Math.max(0.3, 1 - alt * 0.02));
 
       const beamMat = this.playerRig.headlightBeam.material as THREE.MeshBasicMaterial;
-      beamMat.opacity = !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
+      beamMat.opacity = this.headlightsBoost ? 0.52 : !this.isDay ? 0.26 : this.wetness > 0.35 ? 0.11 : 0;
       this.playerRig.riderTorso.visible =
         this.cameraMode !== 'cockpit' || this.phase !== 'racing' || vClass !== 'bike';
     }
@@ -2570,6 +2845,50 @@ export class RacingEngine {
       }
     }
 
+    // Update flares, smoke screen VFX, golden relic pickup & total distance traveled
+    for (let i = this.flareEffects.length - 1; i >= 0; i--) {
+      const fx = this.flareEffects[i];
+      fx.life += dt;
+      fx.mesh.position.addScaledVector(fx.vel, dt);
+      fx.vel.y -= 4.5 * dt;
+      const t = 1 - fx.life / fx.maxLife;
+      const m = fx.mesh.material as THREE.MeshBasicMaterial;
+      m.opacity = Math.max(0, t * 0.85);
+      if (fx.life >= fx.maxLife) {
+        this.scene.remove(fx.mesh);
+        fx.mesh.geometry.dispose();
+        m.dispose();
+        this.flareEffects.splice(i, 1);
+      }
+    }
+    if (this.relicMesh && this.phase === 'racing') {
+      this.relicMesh.rotation.y += simDt * 2.2;
+      const pRef = this.onFoot && this.walkerRig ? this.walkerPos : (this.playerRig?.root.position ?? this.freePos);
+      if (Math.hypot(pRef.x - this.relicPos.x, pRef.z - this.relicPos.z) < 16) {
+        this.scene.remove(this.relicMesh);
+        this.relicMesh = null;
+        this.collectiblesFound += 1;
+        this.creditsEarned += 225;
+        this.repXp += 70;
+        this.respectLevel = 1 + Math.floor(this.repXp / 250);
+        this.audio.playCrowdCheer();
+        this.audio.speakBilingual('Golden relic collected! Plus 225 credits.', 'सुनौलो अवशेष भेटियो! २२५ क्रेडिट।', 900);
+        this.emitHud();
+      }
+    }
+    if (this.phase === 'racing') {
+      const curPos = this.onFoot && this.walkerRig ? this.walkerPos : (this.playerRig?.root.position ?? this.freePos);
+      if (this.hasLastDistPos) {
+        const stepM = curPos.distanceTo(this.lastDistPos);
+        if (stepM > 0.05 && stepM < 80) this.totalDistanceKm += stepM / 1000;
+      }
+      this.lastDistPos.copy(curPos);
+      this.hasLastDistPos = true;
+      if (this.cruiseControl && !this.onFoot && this.freeRoam && this.cruiseSpeedTarget > 2 && !brake) {
+        this.playerSpeed = THREE.MathUtils.damp(this.playerSpeed, this.cruiseSpeedTarget, 3.2, simDt);
+      }
+    }
+
     if (this.phase === 'racing' && this.onFoot && this.walkerRig) {
       this.raceTimeSec += simDt;
       const sprintInput = this.held.nitro || this.touchHeld.nitro;
@@ -2640,8 +2959,26 @@ export class RacingEngine {
       this.walkerRig.root.rotation.y = this.walkerYaw + Math.PI;
       if (this.namasteTimer > 0) {
         this.namasteTimer = Math.max(0, this.namasteTimer - dt);
-        this.walkerRig.leftArm.rotation.x = -1.65;
-        this.walkerRig.rightArm.rotation.x = -1.65;
+        const em = this.activeEmote ?? 'namaste';
+        if (em === 'dance') {
+          const wob = Math.sin(this.skyTime * 11);
+          this.walkerRig.leftArm.rotation.x = -1.9 + wob * 0.65;
+          this.walkerRig.rightArm.rotation.x = -1.9 - wob * 0.65;
+          this.walkerRig.root.position.y += Math.abs(wob) * 0.14;
+        } else if (em === 'salute') {
+          this.walkerRig.rightArm.rotation.x = -2.35;
+          this.walkerRig.leftArm.rotation.x = 0.05;
+        } else if (em === 'victory') {
+          this.walkerRig.leftArm.rotation.x = -2.9;
+          this.walkerRig.rightArm.rotation.x = -2.9;
+        } else if (em === 'wave') {
+          this.walkerRig.rightArm.rotation.x = -2.2 + Math.sin(this.skyTime * 12) * 0.35;
+          this.walkerRig.leftArm.rotation.x = 0.08;
+        } else {
+          this.walkerRig.leftArm.rotation.x = -1.65;
+          this.walkerRig.rightArm.rotation.x = -1.65;
+        }
+        if (this.namasteTimer <= 0) this.activeEmote = null;
       } else {
         const moveAmt = Math.abs(this.walkerSpeed);
         if (moveAmt > 0.25 && !this.parachuteActive) {
@@ -3766,6 +4103,23 @@ export class RacingEngine {
       return;
     }
 
+    // Aerial Drone Scout Camera Mode (GTA V tactical overview)
+    if (this.droneMode && this.phase === 'racing') {
+      this.droneAngle += dt * 0.42;
+      const target = this.onFoot && this.walkerRig ? this.walkerPos : bikePos;
+      _camDesired.set(
+        target.x + Math.sin(this.droneAngle) * 44,
+        target.y + 34,
+        target.z + Math.cos(this.droneAngle) * 44
+      );
+      this.camera.position.lerp(_camDesired, 1 - Math.exp(-5.5 * dt));
+      _camLook.set(target.x, target.y + 1.5, target.z);
+      this.camera.lookAt(_camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 60, 5, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     if (this.phase === 'title') {
       const vc: VehicleClass = this.bike.vehicleClass ?? 'bike';
       const isAir = this.isAircraft(vc);
@@ -4293,6 +4647,15 @@ export class RacingEngine {
           lowGravity: this.lowGravity,
           parachuteActive: this.parachuteActive,
           activeMission: activeMissionSnap,
+          droneMode: this.droneMode,
+          cruiseControl: this.cruiseControl,
+          headlightsBoost: this.headlightsBoost,
+          collectiblesFound: this.collectiblesFound,
+          stuntBonusCount: this.stuntBonusCount,
+          totalDistanceKm: Number(this.totalDistanceKm.toFixed(2)),
+          activeEmote: this.activeEmote,
+          plateText: this.plateText,
+          groundMapMode: this.groundMapMode,
         };
       })(),
     });
@@ -4464,6 +4827,9 @@ export class RacingEngine {
     }
     if (e.code === 'KeyJ' && !e.repeat && this.phase === 'racing') {
       this.triggerNamasteEmote();
+    }
+    if (e.code === 'KeyL' && !e.repeat && this.phase === 'racing') {
+      this.cycleGroundMapMode();
     }
     if (e.code === 'KeyC' && !e.repeat) {
       this.cycleCamera();

@@ -64,6 +64,7 @@ import {
   type StageRecord,
   type WeatherOverride,
 } from './data/nepalCities';
+import { ActionWheelModal, type GadgetAction } from './components/ActionWheelModal';
 import { BikeGarageModal } from './components/BikeGarageModal';
 import { CloudLeaderboardModal } from './components/CloudLeaderboardModal';
 import { LiveMiniMap } from './components/LiveMiniMap';
@@ -71,6 +72,17 @@ import { NepalMapModal } from './components/NepalMapModal';
 import { NepalPhoneModal } from './components/NepalPhoneModal';
 import { NepalTourModal } from './components/NepalTourModal';
 import { VehiclePreviewArt } from './components/VehiclePreviewArt';
+import {
+  ACHIEVEMENTS_CATALOG,
+  NEPAL_PROPERTIES,
+  NEPSE_STOCKS,
+  WARDROBE_OUTFITS,
+  loadOpenWorldSave,
+  saveOpenWorldSave,
+  type OpenWorldSaveState,
+  type TuningState,
+  type WorldActivityItem,
+} from './game/openWorldCatalog';
 import { auth } from './lib/firebase';
 import { syncRaceToCloud, type CloudLeaderboardEntry } from './lib/cloudSync';
 import {
@@ -231,6 +243,15 @@ export default function App() {
   const [hangarOpen, setHangarOpen] = useState(false);
   const [shopOpen, setShopOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [wheelOpen, setWheelOpen] = useState(false);
+  const [openWorldSave, setOpenWorldSave] = useState<OpenWorldSaveState>(loadOpenWorldSave);
+  const [stockPrices, setStockPrices] = useState<Record<string, number>>(() =>
+    Object.fromEntries(NEPSE_STOCKS.map((s) => [s.symbol, s.basePrice]))
+  );
+  const [stockChanges, setStockChanges] = useState<Record<string, number>>(() =>
+    Object.fromEntries(NEPSE_STOCKS.map((s) => [s.symbol, 0]))
+  );
+  const [snapToast, setSnapToast] = useState<string | null>(null);
   const [coinProgress, setCoinProgress] = useState<CoinProgressState>(loadCoinProgress);
   const [missionToast, setMissionToast] = useState<{
     level: number;
@@ -356,6 +377,15 @@ export default function App() {
     lowGravity: false,
     parachuteActive: false,
     activeMission: null,
+    droneMode: false,
+    cruiseControl: false,
+    headlightsBoost: false,
+    collectiblesFound: 0,
+    stuntBonusCount: 0,
+    totalDistanceKm: 0,
+    activeEmote: null,
+    plateText: 'BA 01 CHA 8848',
+    groundMapMode: 'hybrid',
   });
 
   // Award +150 CR into player garage whenever a new open-world landmark beacon is discovered
@@ -443,17 +473,68 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', handler);
   }, []);
 
-  // Tab key toggles the GTA-style NepalPhone smartphone overlay while playing
+  // Tab toggles NepalPhone & Y toggles Action Wheel / Gadgets while playing
   useEffect(() => {
-    const onTab = (e: KeyboardEvent) => {
-      if (e.code === 'Tab' && hud.phase === 'racing') {
+    const onKeys = (e: KeyboardEvent) => {
+      if (hud.phase !== 'racing') return;
+      if (e.code === 'Tab') {
         e.preventDefault();
         setPhoneOpen((o) => !o);
+      } else if (e.code === 'KeyY' && !e.repeat) {
+        setWheelOpen((o) => !o);
       }
     };
-    window.addEventListener('keydown', onTab);
-    return () => window.removeEventListener('keydown', onTab);
+    window.addEventListener('keydown', onKeys);
+    return () => window.removeEventListener('keydown', onKeys);
   }, [hud.phase]);
+
+  // Live NEPSE Nepal stock market tick simulation (every 6s)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setStockPrices((prev) => {
+        const next: Record<string, number> = {};
+        const chgs: Record<string, number> = {};
+        for (const s of NEPSE_STOCKS) {
+          const cur = prev[s.symbol] ?? s.basePrice;
+          const pct = (Math.random() - 0.485) * 2 * s.volatility;
+          const updated = Math.max(45, Math.round(cur * (1 + pct)));
+          next[s.symbol] = updated;
+          chgs[s.symbol] = ((updated - s.basePrice) / s.basePrice) * 100;
+        }
+        setStockChanges(chgs);
+        return next;
+      });
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Passive income tick for owned Nepal real estate properties (every 25s)
+  useEffect(() => {
+    if (openWorldSave.ownedProperties.length === 0) return;
+    const id = window.setInterval(() => {
+      const tickIncome = NEPAL_PROPERTIES.filter((p) =>
+        openWorldSave.ownedProperties.includes(p.id)
+      ).reduce((sum, p) => sum + p.incomePerTick, 0);
+      if (tickIncome <= 0) return;
+      setOpenWorldSave((s) => {
+        const next = { ...s, pendingRentCr: s.pendingRentCr + tickIncome };
+        saveOpenWorldSave(next);
+        return next;
+      });
+    }, 25000);
+    return () => window.clearInterval(id);
+  }, [openWorldSave.ownedProperties.length]);
+
+  // Persist peak wanted level when raised
+  useEffect(() => {
+    if (hud.wantedLevel > openWorldSave.wantedPeak) {
+      setOpenWorldSave((s) => {
+        const next = { ...s, wantedPeak: hud.wantedLevel };
+        saveOpenWorldSave(next);
+        return next;
+      });
+    }
+  }, [hud.wantedLevel, openWorldSave.wantedPeak]);
 
   // Fetch live meteorological & elevation data for all 24 Nepal cities
   const fetchLiveWeather = useCallback(async (force = false) => {
@@ -1902,6 +1983,30 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setWheelOpen((o) => !o)}
+                    title="Open Action Wheel & Gadgets (Y)"
+                    className={`flex h-8 items-center gap-1 rounded-sm border px-2 text-[10px] font-bold whitespace-nowrap transition ${
+                      wheelOpen
+                        ? 'border-[#38bdf8] bg-[#10263a]/95 text-[#7dd3fc]'
+                        : 'border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#38bdf8]'
+                    }`}
+                  >
+                    Gadgets
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.cycleGroundMapMode()}
+                    title="Switch Live 3D Ground Map (Hybrid Satellite / Real Satellite / OpenStreetMap) [L]"
+                    className="flex h-8 items-center gap-1 rounded-sm border border-[#4ade80]/45 bg-[#0e2618]/90 px-2 text-[10px] font-bold text-[#86efac] whitespace-nowrap transition hover:border-[#4ade80]"
+                  >
+                    {hud.groundMapMode === 'hybrid'
+                      ? '3D Hybrid'
+                      : hud.groundMapMode === 'sat'
+                      ? '3D Sat'
+                      : '3D OSM'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleOpenPhotoMode}
                     title="Photo Mode"
                     className="flex h-8 w-8 items-center justify-center rounded-sm border border-white/14 bg-[#090d14]/86 text-[#dce3ee] hover:border-[#f0b43b] hover:text-[#f0b43b]"
@@ -3051,6 +3156,53 @@ export default function App() {
         </div>
       )}
 
+      {snapToast && (
+        <div className="pointer-events-none fixed left-1/2 top-24 z-50 -translate-x-1/2 rounded-lg border border-[#38bdf8]/60 bg-[#0d1f30]/95 px-4 py-2 text-xs font-bold text-[#bae6fd] shadow-2xl">
+          {snapToast}
+        </div>
+      )}
+
+      {/* ============================ GTA V-STYLE ACTION WHEEL & GADGETS (Y) ============================ */}
+      <ActionWheelModal
+        isOpen={wheelOpen && hud.phase === 'racing'}
+        onClose={() => setWheelOpen(false)}
+        droneMode={hud.droneMode}
+        cruiseControl={hud.cruiseControl}
+        headlightsBoost={hud.headlightsBoost}
+        slowMo={hud.slowMo}
+        onFoot={hud.onFoot}
+        onAction={(action: GadgetAction) => {
+          const eng = engineRef.current;
+          if (!eng) return;
+          if (action === 'photo') {
+            const url = eng.capturePhotoDataUrl();
+            if (url) {
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `himalaya-apex-${Date.now()}.png`;
+              a.click();
+              setOpenWorldSave((s) => {
+                const next = { ...s, photosTaken: s.photosTaken + 1 };
+                saveOpenWorldSave(next);
+                return next;
+              });
+              setSnapToast('Snapmatic photo saved!');
+              window.setTimeout(() => setSnapToast(null), 2600);
+            }
+          } else if (action === 'drone') eng.toggleDroneMode();
+          else if (action === 'cruise') eng.toggleCruiseControl();
+          else if (action === 'headlights') eng.toggleHeadlightsBoost();
+          else if (action === 'flare') eng.dropAirFlare();
+          else if (action === 'smoke') eng.deploySmokeScreen();
+          else if (action === 'superjump') eng.launchSuperJump();
+          else if (action === 'dash') eng.triggerNitroDash();
+          else if (action === 'slowmo') eng.toggleSlowMo();
+          else if (action === 'repair') eng.restoreVitals('all');
+          else if (action === 'spawn-wave') eng.spawnGoldenRelicNearby();
+          else eng.triggerEmote(action);
+        }}
+      />
+
       {/* ============================ GTA V-STYLE NEPALPHONE SMARTPHONE ============================ */}
       <NepalPhoneModal
         isOpen={phoneOpen && hud.phase === 'racing'}
@@ -3069,14 +3221,27 @@ export default function App() {
         lowGravity={hud.lowGravity}
         slowMo={hud.slowMo}
         onFoot={hud.onFoot}
+        droneMode={hud.droneMode}
+        cruiseControl={hud.cruiseControl}
+        headlightsBoost={hud.headlightsBoost}
         weatherOverride={weatherOverride}
         musicTrack={musicTrack}
         activeMission={hud.activeMission}
         gpsLat={hud.gpsLat}
         gpsLng={hud.gpsLng}
         currentVehicleId={selectedBike.id}
+        saveState={openWorldSave}
+        stockPrices={stockPrices}
+        stockChanges={stockChanges}
+        totalDistanceKm={hud.totalDistanceKm}
+        collectiblesFound={hud.collectiblesFound}
+        stuntBonusCount={hud.stuntBonusCount}
         onStartMission={(id) => {
           engineRef.current?.startOpenWorldMission(id);
+          setPhoneOpen(false);
+        }}
+        onStartCustomMission={(tpl) => {
+          engineRef.current?.startCustomMission(tpl);
           setPhoneOpen(false);
         }}
         onCancelMission={() => engineRef.current?.cancelMission()}
@@ -3126,11 +3291,249 @@ export default function App() {
         onToggleGodMode={() => engineRef.current?.setGodMode(!hud.godMode)}
         onToggleLowGravity={() => engineRef.current?.setLowGravity(!hud.lowGravity)}
         onToggleSlowMo={() => engineRef.current?.toggleSlowMo()}
+        onToggleDrone={() => engineRef.current?.toggleDroneMode()}
+        onToggleCruise={() => engineRef.current?.toggleCruiseControl()}
+        onToggleHeadlights={() => engineRef.current?.toggleHeadlightsBoost()}
+        onSnapPhoto={() => {
+          const url = engineRef.current?.capturePhotoDataUrl();
+          if (url) {
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `himalaya-apex-${Date.now()}.png`;
+            a.click();
+            setOpenWorldSave((s) => {
+              const next = { ...s, photosTaken: s.photosTaken + 1 };
+              saveOpenWorldSave(next);
+              return next;
+            });
+            setSnapToast('Snapmatic photo saved!');
+            window.setTimeout(() => setSnapToast(null), 2600);
+          }
+        }}
+        onSpawnRelic={() => {
+          engineRef.current?.spawnGoldenRelicNearby();
+          setPhoneOpen(false);
+        }}
         onAdjustWanted={(delta) => engineRef.current?.adjustWantedLevel(delta)}
         onChangeWeather={handleChangeWeatherOverride}
         onChangeMusic={(tr) => {
           setMusicTrack(tr);
           engineRef.current?.setMusicTrack(tr);
+        }}
+        onBankTransfer={(kind, amount) => {
+          if (kind === 'deposit') {
+            const amt = Math.min(amount, garage.credits);
+            if (amt <= 0) return;
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits - amt };
+              saveGarage(next);
+              return next;
+            });
+            setOpenWorldSave((s) => {
+              const next = { ...s, bankBalanceCr: s.bankBalanceCr + amt };
+              saveOpenWorldSave(next);
+              return next;
+            });
+          } else {
+            const amt = Math.min(amount, openWorldSave.bankBalanceCr);
+            if (amt <= 0) return;
+            setOpenWorldSave((s) => {
+              const next = { ...s, bankBalanceCr: s.bankBalanceCr - amt };
+              saveOpenWorldSave(next);
+              return next;
+            });
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits + amt };
+              saveGarage(next);
+              return next;
+            });
+          }
+        }}
+        onTradeStock={(symbol, action, qty) => {
+          const price = stockPrices[symbol] ?? 200;
+          if (action === 'buy') {
+            const total = price * qty;
+            if (garage.credits < total) return;
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits - total };
+              saveGarage(next);
+              return next;
+            });
+            setOpenWorldSave((s) => {
+              const prev = s.stockHoldings[symbol] ?? { shares: 0, avgCost: 0 };
+              const nextShares = prev.shares + qty;
+              const avgCost = Math.round((prev.shares * prev.avgCost + total) / nextShares);
+              const next = {
+                ...s,
+                stockHoldings: { ...s.stockHoldings, [symbol]: { shares: nextShares, avgCost } },
+              };
+              saveOpenWorldSave(next);
+              return next;
+            });
+          } else {
+            const prev = openWorldSave.stockHoldings[symbol];
+            if (!prev || prev.shares < qty) return;
+            const total = price * qty;
+            setOpenWorldSave((s) => {
+              const cur = s.stockHoldings[symbol] ?? { shares: 0, avgCost: 0 };
+              const next = {
+                ...s,
+                stockHoldings: {
+                  ...s.stockHoldings,
+                  [symbol]: { shares: Math.max(0, cur.shares - qty), avgCost: cur.avgCost },
+                },
+              };
+              saveOpenWorldSave(next);
+              return next;
+            });
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits + total };
+              saveGarage(next);
+              return next;
+            });
+          }
+        }}
+        onBuyProperty={(propertyId) => {
+          const prop = NEPAL_PROPERTIES.find((p) => p.id === propertyId);
+          if (!prop || openWorldSave.ownedProperties.includes(propertyId)) return;
+          if (garage.credits < prop.priceCr) return;
+          setGarage((g) => {
+            const next = { ...g, credits: g.credits - prop.priceCr };
+            saveGarage(next);
+            return next;
+          });
+          setOpenWorldSave((s) => {
+            const next = { ...s, ownedProperties: [...s.ownedProperties, propertyId] };
+            saveOpenWorldSave(next);
+            return next;
+          });
+          setSnapToast(`Purchased ${prop.name}!`);
+          window.setTimeout(() => setSnapToast(null), 2600);
+        }}
+        onCollectRent={() => {
+          const payout = openWorldSave.pendingRentCr;
+          if (payout <= 0) return;
+          setGarage((g) => {
+            const next = { ...g, credits: g.credits + payout };
+            saveGarage(next);
+            return next;
+          });
+          setOpenWorldSave((s) => {
+            const next = { ...s, pendingRentCr: 0 };
+            saveOpenWorldSave(next);
+            return next;
+          });
+          setSnapToast(`Collected +${payout} CR Empire rent!`);
+          window.setTimeout(() => setSnapToast(null), 2400);
+        }}
+        onUpdateTuning={(patch: Partial<TuningState>, costCr: number) => {
+          if (costCr > 0 && garage.credits < costCr) return;
+          if (costCr > 0) {
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits - costCr };
+              saveGarage(next);
+              return next;
+            });
+          }
+          setOpenWorldSave((s) => {
+            const tuning = { ...s.tuning, ...patch };
+            const next = { ...s, tuning };
+            saveOpenWorldSave(next);
+            engineRef.current?.applyTuningVisuals(
+              tuning.paintHex,
+              tuning.underglowHex,
+              {
+                engine: tuning.engine,
+                brakes: tuning.brakes,
+                turbo: tuning.turbo,
+                armor: tuning.armor,
+                tires: tuning.tires,
+              },
+              tuning.plateText
+            );
+            return next;
+          });
+        }}
+        onEquipOrBuyOutfit={(outfitId) => {
+          const fit = WARDROBE_OUTFITS.find((o) => o.id === outfitId);
+          if (!fit) return;
+          const owned = openWorldSave.ownedOutfits.includes(outfitId);
+          if (!owned) {
+            if (garage.credits < fit.priceCr) return;
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits - fit.priceCr };
+              saveGarage(next);
+              return next;
+            });
+          }
+          setOpenWorldSave((s) => {
+            const next: OpenWorldSaveState = {
+              ...s,
+              ownedOutfits: owned ? s.ownedOutfits : [...s.ownedOutfits, outfitId],
+              activeOutfitId: outfitId,
+            };
+            saveOpenWorldSave(next);
+            return next;
+          });
+          engineRef.current?.setAvatarOutfit(fit.primaryHex, fit.secondaryHex, fit.accentHex);
+          setSnapToast(`Outfit equipped: ${fit.name}`);
+          window.setTimeout(() => setSnapToast(null), 2200);
+        }}
+        onTriggerEmote={(em) => {
+          engineRef.current?.triggerEmote(em);
+          setPhoneOpen(false);
+        }}
+        onClaimAchievement={(achievementId) => {
+          const ach = ACHIEVEMENTS_CATALOG.find((a) => a.id === achievementId);
+          if (!ach || openWorldSave.claimedAchievements.includes(achievementId)) return;
+          setGarage((g) => {
+            const next = { ...g, credits: g.credits + ach.rewardCr };
+            saveGarage(next);
+            return next;
+          });
+          setOpenWorldSave((s) => {
+            const next = {
+              ...s,
+              claimedAchievements: [...s.claimedAchievements, achievementId],
+            };
+            saveOpenWorldSave(next);
+            return next;
+          });
+          setSnapToast(`Achievement claimed: +${ach.rewardCr} CR!`);
+          window.setTimeout(() => setSnapToast(null), 2400);
+        }}
+        onLaunchActivity={(item: WorldActivityItem, quickClaim?: boolean) => {
+          if (quickClaim) {
+            if (openWorldSave.claimedActivities.includes(item.id)) return;
+            setGarage((g) => {
+              const next = { ...g, credits: g.credits + item.rewardCr };
+              saveGarage(next);
+              return next;
+            });
+            setOpenWorldSave((s) => {
+              const next = {
+                ...s,
+                claimedActivities: [...s.claimedActivities, item.id],
+              };
+              saveOpenWorldSave(next);
+              return next;
+            });
+            setSnapToast(`+${item.rewardCr} CR from ${item.title}`);
+            window.setTimeout(() => setSnapToast(null), 2200);
+          } else {
+            engineRef.current?.startCustomMission({
+              id: item.id,
+              type: item.missionType,
+              title: item.title,
+              subtitle: item.summary,
+              rewardCr: item.rewardCr,
+              repReward: item.repReward,
+              durationSec: item.missionType === 'escape' ? 24 : 95,
+              minSpeedKmh: item.missionType === 'radar' ? 120 : item.missionType === 'stunt' ? 90 : undefined,
+              minAltM: item.missionType === 'sky' ? 25 : undefined,
+            });
+            setPhoneOpen(false);
+          }
         }}
       />
     </div>

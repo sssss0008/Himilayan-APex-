@@ -190,9 +190,9 @@ app.post('/api/route-elevation', async (req, res) => {
   }
 });
 
-// Cached server-side satellite imagery proxy for photorealistic 3D Nepal terrain draping & live minimap
+// Cached server-side satellite imagery, real DEM elevation & OSM proxies for photorealistic 3D Nepal terrain draping & live minimap
 const satTileCache = new Map<string, { buf: Buffer; contentType: string; ts: number }>();
-const MAX_SAT_CACHE = 360;
+const MAX_SAT_CACHE = 640;
 
 async function proxyArcGisTile(
   res: express.Response,
@@ -210,7 +210,7 @@ async function proxyArcGisTile(
     !Number.isInteger(x) ||
     !Number.isInteger(y) ||
     z < 5 ||
-    z > 16 ||
+    z > 17 ||
     x < 0 ||
     y < 0
   ) {
@@ -286,6 +286,160 @@ app.get('/api/sat-label/:z/:x/:y', (req, res) => {
     req.params.x,
     req.params.y
   );
+});
+
+app.get('/api/dem-tile/:z/:x/:y', (req, res) => {
+  void proxyArcGisTile(
+    res,
+    'dem',
+    (z, x, y) =>
+      `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`,
+    req.params.z,
+    req.params.x,
+    req.params.y
+  );
+});
+
+app.get('/api/osm-tile/:z/:x/:y', (req, res) => {
+  void proxyArcGisTile(
+    res,
+    'osm',
+    (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    req.params.z,
+    req.params.x,
+    req.params.y
+  );
+});
+
+// Cached live OpenStreetMap Overpass proxy returning REAL Nepal building footprints,
+// named shops/temples/hotels/cafes, and forest/park zones for authentic 3D world placement
+interface OsmWorldPayload {
+  centerLat: number;
+  centerLng: number;
+  buildings: Array<{
+    pts: Array<[number, number]>;
+    height: number;
+    kind: string;
+    name?: string;
+  }>;
+  places: Array<{
+    lat: number;
+    lng: number;
+    name: string;
+    kind: string;
+  }>;
+  forests: Array<{
+    pts: Array<[number, number]>;
+  }>;
+}
+
+const osmWorldCache = new Map<string, { data: OsmWorldPayload; ts: number }>();
+
+app.get('/api/osm-world', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const radius = Math.min(900, Math.max(250, Number(req.query.radius || 580)));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < 25 || lat > 31 || lng < 79 || lng > 89) {
+    res.status(400).json({ error: 'Invalid Nepal lat/lng' });
+    return;
+  }
+  const cacheKey = `${lat.toFixed(3)},${lng.toFixed(3)}:${Math.round(radius)}`;
+  const hit = osmWorldCache.get(cacheKey);
+  if (hit && Date.now() - hit.ts < 24 * 60 * 60 * 1000) {
+    res.json(hit.data);
+    return;
+  }
+
+  const query = `[out:json][timeout:12];
+    way(around:${radius},${lat.toFixed(5)},${lng.toFixed(5)})["building"];out geom 110;
+    way(around:${Math.round(radius * 1.3)},${lat.toFixed(5)},${lng.toFixed(5)})["natural"="wood"];out geom 15;
+    way(around:${Math.round(radius * 1.3)},${lat.toFixed(5)},${lng.toFixed(5)})["landuse"="forest"];out geom 15;
+    way(around:${Math.round(radius * 1.3)},${lat.toFixed(5)},${lng.toFixed(5)})["leisure"="park"];out geom 12;
+    (
+      node(around:${Math.round(radius * 1.05)},${lat.toFixed(5)},${lng.toFixed(5)})["name"]["amenity"];
+      node(around:${Math.round(radius * 1.05)},${lat.toFixed(5)},${lng.toFixed(5)})["name"]["shop"];
+      node(around:${Math.round(radius * 1.05)},${lat.toFixed(5)},${lng.toFixed(5)})["name"]["tourism"];
+    );out 28;`;
+
+  try {
+    const response = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'HimalayaApex-NepalRally/1.0',
+      },
+      body: `data=${encodeURIComponent(query)}`,
+    });
+    if (!response.ok) {
+      res.status(502).json({ error: `Overpass HTTP ${response.status}` });
+      return;
+    }
+    const json = (await response.json()) as {
+      elements?: Array<{
+        type: string;
+        lat?: number;
+        lon?: number;
+        tags?: Record<string, string>;
+        geometry?: Array<{ lat: number; lon: number }>;
+      }>;
+    };
+    const elements = json.elements ?? [];
+    const buildings: OsmWorldPayload['buildings'] = [];
+    const places: OsmWorldPayload['places'] = [];
+    const forests: OsmWorldPayload['forests'] = [];
+    const seenNames = new Set<string>();
+
+    for (const el of elements) {
+      const tags = el.tags ?? {};
+      if (el.type === 'way' && el.geometry && el.geometry.length >= 4 && tags.building && buildings.length < 130) {
+        const levels = Number(tags['building:levels'] || 0);
+        const hTag = Number(String(tags.height || '').replace(/[^0-9.]/g, ''));
+        const height =
+          Number.isFinite(hTag) && hTag >= 3
+            ? Math.min(34, hTag)
+            : Number.isFinite(levels) && levels >= 1
+            ? Math.min(32, levels * 3.35)
+            : 6.5 + (buildings.length % 4) * 3.1;
+        buildings.push({
+          pts: el.geometry.slice(0, 12).map((p) => [p.lat, p.lon]),
+          height,
+          kind: tags.building || 'yes',
+          name: tags.name,
+        });
+      } else if (
+        el.type === 'way' &&
+        el.geometry &&
+        el.geometry.length >= 4 &&
+        (tags.natural === 'wood' || tags.landuse === 'forest' || tags.leisure === 'park') &&
+        forests.length < 30
+      ) {
+        forests.push({ pts: el.geometry.slice(0, 16).map((p) => [p.lat, p.lon]) });
+      } else if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number' && tags.name && places.length < 28) {
+        const cleanName = tags.name.trim();
+        if (cleanName.length >= 2 && cleanName.length <= 36 && !seenNames.has(cleanName.toLowerCase())) {
+          seenNames.add(cleanName.toLowerCase());
+          places.push({
+            lat: el.lat,
+            lng: el.lon,
+            name: cleanName,
+            kind: tags.amenity || tags.shop || tags.tourism || 'place',
+          });
+        }
+      }
+    }
+
+    const payload: OsmWorldPayload = { centerLat: lat, centerLng: lng, buildings, places, forests };
+    if (osmWorldCache.size > 60) {
+      const oldest = osmWorldCache.keys().next().value;
+      if (oldest) osmWorldCache.delete(oldest);
+    }
+    osmWorldCache.set(cacheKey, { data: payload, ts: Date.now() });
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.json(payload);
+  } catch (err) {
+    console.error('OSM Overpass fetch error:', err);
+    res.status(502).json({ error: 'Overpass unavailable' });
+  }
 });
 
 // Optional live city intel powered by Gemini API with Google Maps Grounding
@@ -393,14 +547,30 @@ app.post('/api/city-intel', async (req, res) => {
 });
 
 // Mount Vite in dev or serve built assets in production
+function readCliArg(flag: string): string | undefined {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  const pref = `${flag}=`;
+  const eq = process.argv.find((a) => a.startsWith(pref));
+  return eq ? eq.slice(pref.length) : undefined;
+}
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.PORT || 3000);
+  const cliPort = readCliArg('--port');
+  const cliHost = readCliArg('--host');
+  const port = Number(cliPort || process.env.PORT || 3000);
+  const host = cliHost || '0.0.0.0';
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -412,8 +582,8 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Himalaya Apex server listening on http://localhost:${port}`);
+  app.listen(port, host, () => {
+    console.log(`Himalaya Apex server listening on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
   });
 }
 
